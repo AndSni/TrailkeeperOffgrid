@@ -2,6 +2,7 @@ package com.asnidev.trailkeeperoffgrid.ui.map
 
 import android.annotation.SuppressLint
 import android.graphics.PointF
+import android.location.Location
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,7 +71,6 @@ private const val TRACK_SRC = "tk-tracks"
 private const val TASK_SRC = "tk-tasks"
 private const val STRUCTURE_SRC = "tk-structures"
 private const val REPORT_SRC = "tk-reports"
-private val LATVIA = LatLng(56.95, 24.6)
 
 /** (lat, lon, nonce) - bump the nonce to re-trigger a fly-to. */
 typealias MapFocus = Triple<Double, Double, Long>
@@ -92,6 +92,8 @@ private class MapHolder {
     var map: MapLibreMap? = null
     var style: Style? = null
     var fittedCamera = false
+    /** True once the camera moved to the first GPS fix (no project data then). */
+    var centeredOnLocation = false
     var lastFocusNonce = 0L
     /** True once enableLocation() has activated the LocationComponent - a
      * forceLocationUpdate() call before that throws, and a GPS fix can
@@ -168,6 +170,7 @@ fun ProjectMap(
             RawGps.Monitor(minTimeMs = 1_000L) { loc ->
                 accuracyM = loc.takeIf { it.hasAccuracy() }?.accuracy
                 if (holder.locationReady) holder.map?.locationComponent?.forceLocationUpdate(loc)
+                centerOnFirstFix(holder, loc)
             }.also { it.start(context) }
         } else {
             accuracyM = null
@@ -182,7 +185,7 @@ fun ProjectMap(
             addOnDidFailLoadingMapListener { if (holder.style == null) mapUnavailable = true }
             getMapAsync { map ->
                 holder.map = map
-                map.cameraPosition = CameraPosition.Builder().target(LATVIA).zoom(6.0).build()
+                map.cameraPosition = defaultCameraPosition(context)
                 map.addOnMapClickListener { latLng ->
                     val pt: PointF = map.projection.toScreenLocation(latLng)
                     val hit =
@@ -483,6 +486,22 @@ private fun pushData(holder: MapHolder) {
             holder.fittedCamera = true
         }
     }
+}
+
+/** Eases the camera to the first GPS fix, one time only, when the project
+ * has no data to fit. Does not set [MapHolder.fittedCamera], so a later
+ * data fit still runs. */
+private fun centerOnFirstFix(holder: MapHolder, loc: Location) {
+    if (holder.centeredOnLocation || holder.fittedCamera) return
+    if (holder.projectBounds != null) return
+    if (MapGeo.bounds(holder.trails, holder.tasks, holder.structures, holder.tracks) != null) return
+    val map = holder.map ?: return
+    holder.centeredOnLocation = true
+    val target = CameraPosition.Builder()
+        .target(LatLng(loc.latitude, loc.longitude))
+        .zoom(14.0)
+        .build()
+    map.easeCamera(CameraUpdateFactory.newCameraPosition(target), 800)
 }
 
 /** `dim` feature-flag → [dimValue] when set, [fullValue] otherwise. */

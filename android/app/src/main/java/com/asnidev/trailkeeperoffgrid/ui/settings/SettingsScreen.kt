@@ -7,6 +7,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,8 +26,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -57,25 +67,34 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.asnidev.trailkeeperoffgrid.BuildConfig
+import com.asnidev.trailkeeperoffgrid.data.OfflineEstimate
 import com.asnidev.trailkeeperoffgrid.data.OfflineMaps
 import com.asnidev.trailkeeperoffgrid.data.ThemePrefs
 import com.asnidev.trailkeeperoffgrid.ui.theme.ACCENT_SWATCHES
+import androidx.activity.compose.BackHandler
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit, vm: SettingsViewModel = viewModel()) {
-    var browsingCountries by rememberSaveable { mutableStateOf(false) }
+fun SettingsScreen(
+    onBack: () -> Unit,
+    initialOfflineMaps: Boolean = false,
+    vm: SettingsViewModel = viewModel(),
+) {
+    var browsingCountries by rememberSaveable { mutableStateOf(initialOfflineMaps) }
     if (browsingCountries) {
+        BackHandler { browsingCountries = false }
         OfflineMapsScreen(vm = vm, onBack = { browsingCountries = false })
         return
     }
     var editingTypes by rememberSaveable { mutableStateOf(false) }
     if (editingTypes) {
+        BackHandler { editingTypes = false }
         StructureTypesScreen(vm = vm, onBack = { editingTypes = false })
         return
     }
     var showingDevOptions by rememberSaveable { mutableStateOf(false) }
     if (showingDevOptions) {
+        BackHandler { showingDevOptions = false }
         DeveloperOptionsScreen(onBack = { showingDevOptions = false })
         return
     }
@@ -206,35 +225,75 @@ private fun AppearanceCard(vm: SettingsViewModel) {
 @Composable
 private fun OfflineMapsCard(vm: SettingsViewModel, onBrowseAll: () -> Unit) {
     val downloaded by vm.downloadedRegions.collectAsState()
+    val regionsLoaded by vm.regionsLoaded.collectAsState()
+    val downloads by vm.downloads.collectAsState()
+    val countries by vm.countries.collectAsState()
+    var confirmDelete by remember { mutableStateOf<OfflineMaps.DownloadedRegion?>(null) }
+    var confirmGroup by remember { mutableStateOf<StoredEntry.Group<OfflineMaps.DownloadedRegion>?>(null) }
+    var expandedGroups by rememberSaveable { mutableStateOf(emptySet<String>()) }
+    val countryOfLeaf = remember(countries) {
+        buildMap {
+            for (c in countries) if (c.regions.isNotEmpty()) for (l in c.allLeaves()) put(l.name, c.name)
+        }
+    }
+    val entries = remember(downloaded, countryOfLeaf) { groupStoredByCountry(downloaded, { it.name }, countryOfLeaf) }
+
+    confirmGroup?.let { g ->
+        AlertDialog(
+            onDismissRequest = { confirmGroup = null },
+            title = { Text("Delete all ${g.items.size} maps of ${g.country}?") },
+            text = { Text("The maps are removed from this phone. To get them again, you must download them again while you have signal.") },
+            confirmButton = {
+                TextButton(onClick = { confirmGroup = null; g.items.forEach { vm.deleteRegion(it.id, it.name) } }) { Text("Delete all") }
+            },
+            dismissButton = { TextButton(onClick = { confirmGroup = null }) { Text("Keep") } },
+        )
+    }
+
+    confirmDelete?.let { r ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete \"${r.name}\"?") },
+            text = { Text("The map is removed from this phone. To get it again, you must download it again while you have signal.") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = null; vm.deleteRegion(r.id, r.name) }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Keep") } },
+        )
+    }
 
     SectionCard("Offline maps") {
         Text(
-            "Download an area while you have signal so the map still works in " +
-                "the field. Zoom 4–14; a country is a few hundred MB — a large " +
-                "one may be too big for one region, see below.",
+            "Download a country, a region of a large country, or an area that " +
+                "you choose on the map, while you have signal. Zoom 4–14.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         if (downloaded.isEmpty()) {
             Text(
-                "No maps downloaded yet.",
+                if (regionsLoaded) "No maps downloaded yet." else "Loading saved maps…",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
             Text("Downloaded", style = MaterialTheme.typography.labelLarge)
-            downloaded.forEach { r ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(r.name, style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            humanBytes(r.sizeBytes) + if (!r.complete) " · incomplete" else "",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = { vm.deleteRegion(r.id, r.name) }) { Text("Delete") }
+            entries.forEach { entry ->
+                when (entry) {
+                    is StoredEntry.Single -> StoredRow(vm, entry.item, entry.item.name, downloads) { confirmDelete = entry.item }
+                    is StoredEntry.Group -> StoredGroup(
+                        vm = vm,
+                        country = entry.country,
+                        items = entry.items,
+                        downloads = downloads,
+                        expanded = entry.country in expandedGroups,
+                        onToggle = {
+                            expandedGroups = if (entry.country in expandedGroups) expandedGroups - entry.country
+                            else expandedGroups + entry.country
+                        },
+                        onDeleteRegion = { confirmDelete = it },
+                        onDeleteAll = { confirmGroup = entry },
+                    )
                 }
             }
         }
@@ -245,41 +304,215 @@ private fun OfflineMapsCard(vm: SettingsViewModel, onBrowseAll: () -> Unit) {
     }
 }
 
+/** One stored region with Resume, Delete or the running download. */
+@Composable
+private fun StoredRow(
+    vm: SettingsViewModel,
+    r: OfflineMaps.DownloadedRegion,
+    label: String,
+    downloads: Map<String, RegionDownloadUi>,
+    onDelete: () -> Unit,
+) {
+    val key = vm.keyFor(r)
+    val active = downloads.values.firstOrNull { it.running && it.regionId == r.id }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.bodyMedium)
+                if (active == null) {
+                    Text(
+                        if (r.complete) humanBytes(r.sizeBytes) else pausedText(r),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (active == null) {
+                if (!r.complete) TextButton(onClick = { vm.resumeRegion(r) }) { Text("Resume") }
+                TextButton(onClick = onDelete) { Text("Delete") }
+            }
+        }
+        if (active != null) {
+            ActiveDownload(active, onPause = { vm.pauseDownload(key) }, onCancel = { vm.cancelDownload(key) })
+        }
+    }
+}
+
+/** The stored regions of one country as one row that expands to the region rows. */
+@Composable
+private fun StoredGroup(
+    vm: SettingsViewModel,
+    country: String,
+    items: List<OfflineMaps.DownloadedRegion>,
+    downloads: Map<String, RegionDownloadUi>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onDeleteRegion: (OfflineMaps.DownloadedRegion) -> Unit,
+    onDeleteAll: () -> Unit,
+) {
+    val running = items.any { r -> downloads.values.any { it.running && it.regionId == r.id } }
+    val paused = items.count { r -> !r.complete && downloads.values.none { it.running && it.regionId == r.id } }
+    val summary = buildString {
+        append("${items.size} regions · ${humanBytes(items.sumOf { it.sizeBytes })}")
+        if (paused > 0) append(" · $paused paused")
+        if (running) append(" · downloading")
+    }
+    val angle by animateFloatAsState(if (expanded) 180f else 0f, label = "chevron")
+    Column {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(
+                    onClickLabel = if (expanded) "Hide regions of $country" else "Show regions of $country",
+                    role = Role.Button,
+                    onClick = onToggle,
+                )
+                .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                Text(country, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.rotate(angle),
+            )
+        }
+        if (expanded) {
+            Column(Modifier.padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items.forEach { r ->
+                    StoredRow(vm, r, shortRegionName(country, r.name), downloads) { onDeleteRegion(r) }
+                }
+                // Hidden while a region of this country downloads or its
+                // "Download all" queue runs: stop that first.
+                val queue by vm.queue.collectAsState()
+                if (!running && queue?.countryName != country) {
+                    TextButton(
+                        onClick = onDeleteAll,
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Delete all maps of $country" },
+                    ) { Text("Delete all") }
+                }
+            }
+        }
+    }
+}
+
 /** One downloadable region — a quick-preset or a country — reused by
- * [OfflineMapsCard] and [OfflineMapsScreen]. */
+ * [OfflineMapsCard] and [OfflineMapsScreen]. [saved] is the complete stored
+ * region, [paused] an incomplete one (paused, failed or app restarted). */
 @Composable
 fun RegionRow(
     preset: OfflineMaps.Preset,
     downloading: RegionDownloadUi?,
-    alreadySaved: Boolean,
+    saved: OfflineMaps.DownloadedRegion?,
+    paused: OfflineMaps.DownloadedRegion?,
     onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+    title: String = preset.name,
+    /** Set for an entry that has regions: the row then opens them. */
+    onOpen: (() -> Unit)? = null,
+    /** For an entry with regions: how many of its regions are saved. */
+    savedCount: Int = 0,
+    /** For an entry with regions: text while a "Download all" queue runs for it. */
+    queueText: String? = null,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(preset.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+    val running = downloading?.running == true
+    val estimate = remember(preset) { preset.estimate }
+    val opens = onOpen != null && preset.regions.isNotEmpty()
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = if (opens) Modifier.clickable(onClickLabel = "Show regions of ${preset.name}", role = Role.Button, onClick = onOpen!!) else Modifier,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 48.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                if (saved == null && !running && paused == null) {
+                    Text(
+                        if (preset.regions.isNotEmpty()) {
+                            val n = preset.allLeaves().size
+                            queueText ?: if (savedCount > 0) "$savedCount of $n regions saved" else "$n regions"
+                        } else if (estimate.tooLarge) "Too large for one download"
+                        else OfflineEstimate.formatApprox(estimate.bytes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             when {
-                alreadySaved -> Text("saved", color = MaterialTheme.colorScheme.primary)
-                downloading?.running == true ->
-                    Text("${(downloading.fraction * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
-                else -> OutlinedButton(onClick = onDownload) { Text("Download") }
+                saved != null -> Text("saved", color = MaterialTheme.colorScheme.primary)
+                running -> {}
+                paused != null -> {}
+                opens -> Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                else -> OutlinedButton(
+                    onClick = onDownload,
+                    enabled = preset.downloadable,
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Download $title" },
+                ) { Text("Download") }
             }
         }
-        if (downloading?.running == true) {
-            LinearProgressIndicator(
-                progress = { downloading.fraction },
-                modifier = Modifier.fillMaxWidth(),
-            )
+        if (saved == null && downloading != null && running) {
+            ActiveDownload(downloading, onPause = onPause, onCancel = onCancel)
+        } else if (saved == null && paused != null) {
             Text(
-                "${downloading.completed} / " +
-                    "${if (downloading.required > 0) downloading.required.toString() else "…"} tiles · " +
-                    humanBytes(downloading.bytes),
+                pausedText(paused),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Row {
+                OutlinedButton(onClick = onResume) { Text("Resume") }
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = onDelete) { Text("Delete") }
+            }
         }
         downloading?.error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
         }
+    }
+}
+
+/** Progress, "77.7 MB of ≈ 1.2 GB · 5 %", and Pause / Cancel (cancel asks first). */
+@Composable
+fun ActiveDownload(ui: RegionDownloadUi, onPause: () -> Unit, onCancel: () -> Unit) {
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    val pct = (ui.fraction * 100).toInt()
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        LinearProgressIndicator(
+            progress = { ui.fraction },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        val total = ui.projectedTotal?.let { " of " + OfflineEstimate.formatApprox(it) } ?: ""
+        Text(
+            humanBytes(ui.bytes) + total + " · $pct %",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row {
+            OutlinedButton(onClick = onPause) { Text("Pause") }
+            Spacer(Modifier.width(8.dp))
+            TextButton(onClick = { confirm = true }) { Text("Cancel") }
+        }
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Cancel download?") },
+            text = { Text("The download stops and the part already saved is deleted.") },
+            confirmButton = {
+                TextButton(onClick = { confirm = false; onCancel() }) { Text("Cancel download") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Keep going") } },
+        )
     }
 }
 

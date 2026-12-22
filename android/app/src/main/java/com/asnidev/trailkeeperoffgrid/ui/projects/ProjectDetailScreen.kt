@@ -6,10 +6,20 @@ import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import java.io.File
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -106,6 +116,7 @@ import com.asnidev.trailkeeperoffgrid.ui.share.launchShare
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.asnidev.trailkeeperoffgrid.data.SortList
+import com.asnidev.trailkeeperoffgrid.ui.common.OfflineMapBanner
 import com.asnidev.trailkeeperoffgrid.ui.common.ScrollToSaved
 import com.asnidev.trailkeeperoffgrid.ui.common.SortMenuButton
 import com.asnidev.trailkeeperoffgrid.ui.common.rememberListSort
@@ -115,12 +126,19 @@ import com.google.gson.JsonParser
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import com.asnidev.trailkeeperoffgrid.ui.common.ScrollToTopOnSortChange
+import androidx.activity.compose.BackHandler
 
 private val PRIORITIES = listOf("low", "medium", "high", "urgent")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProjectDetailScreen(projectId: String, projectName: String, onBack: () -> Unit) {
+fun ProjectDetailScreen(
+    projectId: String,
+    projectName: String,
+    onBack: () -> Unit,
+    onOpenOfflineMaps: () -> Unit,
+) {
     val vm: ProjectDetailViewModel =
         viewModel(
             key = "project-$projectId",
@@ -155,7 +173,7 @@ fun ProjectDetailScreen(projectId: String, projectName: String, onBack: () -> Un
     val commentCounts by vm.taskCommentCounts.collectAsStateWithLifecycle()
     val unreadCommentTasks by vm.unreadCommentTasks.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var showAdd by remember { mutableStateOf(false) }
+    var showAdd by rememberSaveable { mutableStateOf(false) }
     // Hoisted: the tabs are a `when` block that drops composable state, and
     // the scroll to a saved item must survive a tab change.
     val taskListState = rememberLazyListState()
@@ -180,11 +198,9 @@ fun ProjectDetailScreen(projectId: String, projectName: String, onBack: () -> Un
     var movingStructure by remember { mutableStateOf<StructureEntity?>(null) }
     var notingTask by remember { mutableStateOf<TaskEntity?>(null) }
 
+    // Points, and lines (trails, recorded routes): before, only points worked.
     fun geomLatLon(json: String?): Pair<Double, Double>? =
-        runCatching {
-            val c = JsonParser.parseString(json).asJsonObject.getAsJsonArray("coordinates")
-            c[1].asDouble to c[0].asDouble
-        }.getOrNull()
+        com.asnidev.trailkeeperoffgrid.ui.map.geometryFocusPoint(json)
 
     fun focusOnMap(json: String?) {
         geomLatLon(json)?.let { (lat, lon) ->
@@ -242,6 +258,7 @@ fun ProjectDetailScreen(projectId: String, projectName: String, onBack: () -> Un
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            OfflineMapBanner(onDownload = onOpenOfflineMaps)
             if (s.syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
             s.error?.let {
                 Surface(
@@ -276,6 +293,7 @@ fun ProjectDetailScreen(projectId: String, projectName: String, onBack: () -> Un
                         val rows by
                             remember(noteTask.id) { vm.taskThread(noteTask.id) }
                                 .collectAsStateWithLifecycle(initialValue = emptyList())
+                        BackHandler { notingTask = null }
                         TaskNotesScreen(
                             taskTitle = noteTask.title,
                             notes = rows,
@@ -375,11 +393,11 @@ fun ProjectDetailScreen(projectId: String, projectName: String, onBack: () -> Un
     if (showAdd) {
         AddTaskDialog(
             onDismiss = { showAdd = false },
-            onCreate = { title, priority ->
+            onCreate = { title, priority, files ->
                 showAdd = false
                 scope.launch {
                     val loc = if (hasLocation) freshLocation(context) else null
-                    vm.addTask(title, priority, loc?.latitude, loc?.longitude)
+                    vm.addTask(title, priority, loc?.latitude, loc?.longitude, files)
                 }
             },
         )
@@ -780,6 +798,7 @@ private fun TaskList(
             tasks.sortedBy(sort, { it.id }, { it.title }, { it.createdAt }, { it.updatedAt })
         }
     ScrollToSaved(listState, sortedTasks, { it.id }, savedTaskIds)
+    ScrollToTopOnSortChange(listState, sort)
     if (tasks.isEmpty()) {
         EmptyHint("No tasks in this project yet. Tap + to add one.")
         return
@@ -796,7 +815,7 @@ private fun TaskList(
     LazyColumn(
         Modifier.fillMaxWidth().weight(1f),
         state = listState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         items(sortedTasks, key = { it.id }) { t ->
@@ -913,6 +932,8 @@ private fun TrailList(
         }
     // 3 fixed items come first: the walk card, the GPX button, the sort row.
     ScrollToSaved(listState, sortedTrails, { it.id }, savedTrailIds, headerCount = 3)
+    // The sort row is item 2.
+    ScrollToTopOnSortChange(listState, sort, index = 2)
     var pendingDelete by remember { mutableStateOf<TrailEntity?>(null) }
     val gpxImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -955,7 +976,7 @@ private fun TrailList(
         if (trails.isEmpty()) {
             item {
                 Text(
-                    "No trails yet — record one by walking it, or draw one in the web console.",
+                    "No trails yet. Record one by walking it, or import a GPX file.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1091,14 +1112,30 @@ private fun WalkTrailCard(projectId: String, hasLocation: Boolean, onSave: (Stri
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AddTaskDialog(onDismiss: () -> Unit, onCreate: (String, String) -> Unit) {
-    var title by remember { mutableStateOf("") }
-    var priority by remember { mutableStateOf("medium") }
+private fun AddTaskDialog(onDismiss: () -> Unit, onCreate: (String, String, List<File>) -> Unit) {
+    val context = LocalContext.current
+    var title by rememberSaveable { mutableStateOf("") }
+    var priority by rememberSaveable { mutableStateOf("medium") }
+    var photoPaths by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    val capture = rememberPhotoCapture(onFile = { photoPaths = photoPaths + it.absolutePath })
+
+    fun discardAll() {
+        photoPaths.forEach { deleteCacheFile(context, File(it)) }
+        photoPaths = emptyList()
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            discardAll()
+            onDismiss()
+        },
+        properties = DialogProperties(dismissOnClickOutside = photoPaths.isEmpty()),
         title = { Text("New task") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -1114,17 +1151,82 @@ private fun AddTaskDialog(onDismiss: () -> Unit, onCreate: (String, String) -> U
                         )
                     }
                 }
+                Text("Photos (${photoPaths.size})", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    OutlinedButton(onClick = capture.takePhoto, enabled = !capture.working) {
+                        Text("Take photo")
+                    }
+                    OutlinedButton(onClick = capture.pickPhoto, enabled = !capture.working) {
+                        Text("Gallery")
+                    }
+                }
+                if (capture.working) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("Preparing photo...", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (photoPaths.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(photoPaths, key = { it }) { path ->
+                            Box(Modifier.size(64.dp)) {
+                                AsyncImage(
+                                    model = File(path),
+                                    contentDescription = "Photo for the new task",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
+                                )
+                                // 40 dp touch area in the top-right corner, icon in the corner.
+                                Box(
+                                    modifier = Modifier.align(Alignment.TopEnd).size(40.dp)
+                                        .clickable(onClickLabel = "Remove photo") {
+                                            deleteCacheFile(context, File(path))
+                                            photoPaths = photoPaths - path
+                                        },
+                                    contentAlignment = Alignment.TopEnd,
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Remove photo",
+                                        modifier =
+                                            Modifier.padding(4.dp).size(22.dp)
+                                                .background(
+                                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                                    CircleShape,
+                                                )
+                                                .padding(3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onCreate(title, priority) },
-                enabled = title.isNotBlank(),
+                onClick = { onCreate(title, priority, photoPaths.map { File(it) }) },
+                enabled = title.isNotBlank() && !capture.working,
             ) {
                 Text("Add")
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    discardAll()
+                    onDismiss()
+                }
+            ) {
+                Text("Cancel")
+            }
+        },
     )
 }
 

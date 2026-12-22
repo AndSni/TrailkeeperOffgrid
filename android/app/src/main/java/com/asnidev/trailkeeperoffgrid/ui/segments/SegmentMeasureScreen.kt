@@ -33,8 +33,6 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
-import org.maplibre.android.camera.CameraPosition
-import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.location.LocationComponentActivationOptions
 import org.maplibre.android.location.modes.CameraMode
 import org.maplibre.android.location.modes.RenderMode
@@ -44,6 +42,8 @@ import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.sources.GeoJsonSource
+import com.asnidev.trailkeeperoffgrid.ui.map.defaultCameraPosition
+import androidx.activity.compose.BackHandler
 
 private val STYLE_URL get() = com.asnidev.trailkeeperoffgrid.ui.map.MapStyle.URL
 private const val LINE_SRC = "measure-line"
@@ -62,6 +62,7 @@ fun SegmentMeasureScreen(
     onDone: (List<Pair<Double, Double>>) -> Unit,
     onCancel: () -> Unit,
 ) {
+    BackHandler(onBack = onCancel)
     var points by remember { mutableStateOf<List<Pair<Double, Double>>>(emptyList()) }
     val enough = points.size >= (if (area) 3 else 2)
     val preview =
@@ -121,7 +122,7 @@ private fun MeasureMapView(
             onCreate(null)
             addOnDidFailLoadingMapListener { if (styleHolder[0] == null) mapUnavailable = true }
             getMapAsync { map ->
-                map.cameraPosition = CameraPosition.Builder().target(LatLng(56.95, 24.6)).zoom(6.0).build()
+                map.cameraPosition = defaultCameraPosition(context)
                 map.setStyle(Style.Builder().fromUri(STYLE_URL)) { style ->
                     styleHolder[0] = style
                     mapUnavailable = false

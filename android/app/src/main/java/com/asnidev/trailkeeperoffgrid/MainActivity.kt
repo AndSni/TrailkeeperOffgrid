@@ -12,11 +12,13 @@ import com.asnidev.trailkeeperoffgrid.data.Identity
 import com.asnidev.trailkeeperoffgrid.data.LocalStore
 import com.asnidev.trailkeeperoffgrid.data.MapDisplayPrefs
 import com.asnidev.trailkeeperoffgrid.data.ListSortPrefs
+import com.asnidev.trailkeeperoffgrid.data.WhatsNewPrefs
 import com.asnidev.trailkeeperoffgrid.data.MapScopePrefs
 import com.asnidev.trailkeeperoffgrid.data.Reminders
 import com.asnidev.trailkeeperoffgrid.data.ThemePrefs
 import com.asnidev.trailkeeperoffgrid.data.local.TrailkeeperDb
 import com.asnidev.trailkeeperoffgrid.ui.theme.TrailkeeperTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.maplibre.android.MapLibre
 
@@ -30,9 +32,12 @@ class MainActivity : ComponentActivity() {
         MapScopePrefs.init(applicationContext)
         MapDisplayPrefs.init(applicationContext)
         ListSortPrefs.init(applicationContext)
+        WhatsNewPrefs.init(applicationContext)
         TrailkeeperDb.init(applicationContext)
         LocalStore.init(applicationContext)
         lifecycleScope.launch { runCatching { LocalStore.seedIfEmpty() } }
+        // F10: repair a type list that a Replace restore in <= 0.3.12 emptied.
+        lifecycleScope.launch(Dispatchers.IO) { runCatching { LocalStore.ensureStructureTypes() } }
         Reminders.schedule(applicationContext)
 
         setContent {

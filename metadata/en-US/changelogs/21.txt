@@ -1,0 +1,1 @@
+New: a welcome note, and a banner when no offline map is saved. Offline maps: correct country areas, regions with Download all, an area chosen on the map, pause, resume and cancel. New tasks can get photos at once, and tasks with photos no longer crash. Work records and structure types can be edited. Backups keep structure types. Many small fixes.

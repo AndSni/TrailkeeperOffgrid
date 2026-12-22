@@ -43,7 +43,7 @@ fun NotificationsScreen(onBack: () -> Unit, vm: NotificationsViewModel = viewMod
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Notifications") },
+                title = { Text("Reminders") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -60,9 +60,12 @@ fun NotificationsScreen(onBack: () -> Unit, vm: NotificationsViewModel = viewMod
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (items.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        "Nothing yet.",
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        text =
+                        "No reminders. Once a day the app checks for structures that are due for " +
+                            "inspection and for high or urgent tasks that are open for more than 14 days.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

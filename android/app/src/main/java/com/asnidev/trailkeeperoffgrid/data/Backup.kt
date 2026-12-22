@@ -15,6 +15,7 @@ import com.asnidev.trailkeeperoffgrid.data.local.ProjectEntity
 import com.asnidev.trailkeeperoffgrid.data.local.ProjectMemberEntity
 import com.asnidev.trailkeeperoffgrid.data.local.SegmentWorkEntity
 import com.asnidev.trailkeeperoffgrid.data.local.StructureEntity
+import com.asnidev.trailkeeperoffgrid.data.local.StructureTypeEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TaskEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrackEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
@@ -117,6 +118,7 @@ object Backup {
                     put("data/inspections.json", pretty.toJson(b.inspections()))
                     put("data/tracks.json", pretty.toJson(tracks))
                     put("data/trail_reports.json", pretty.toJson(b.trailReports()))
+                    put("data/structure_types.json", pretty.toJson(b.structureTypes()))
 
                     put("geojson/trails.geojson", featureCollection(trails.mapNotNull { it.geometryJson }))
                     put("geojson/tasks.geojson", featureCollection(tasks.mapNotNull { it.geometryJson }))
@@ -144,6 +146,7 @@ object Backup {
     private val TABLES = setOf(
         "projects", "trails", "tasks", "work_logs", "project_members", "messages", "notifications",
         "job_types", "segment_work", "structures", "inspection_forms", "inspections", "tracks", "trail_reports",
+        "structure_types",
     )
 
     /**
@@ -216,6 +219,9 @@ object Backup {
                 val inspections = json["inspections"]?.let { list<InspectionEntity>(it).mapNotNull { r -> r.sanitized(now) } }
                 val tracks = json["tracks"]?.let { list<TrackEntity>(it).mapNotNull { r -> r.sanitized(now) } }
                 val reports = json["trail_reports"]?.let { list<TrailReportEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                val structureTypes = json["structure_types"]?.let {
+                    list<StructureTypeEntity>(it).mapNotNull { r -> r.sanitized() }.distinctBy { r -> r.key }
+                }
 
                 db.withTransaction {
                     if (replace) db.clearAllTables()
@@ -233,6 +239,10 @@ object Backup {
                     inspections?.let { db.inspectionDao().upsertAll(it) }
                     tracks?.let { db.trackDao().upsertAll(it) }
                     reports?.let { db.trailReportDao().upsertAll(it) }
+                    structureTypes?.let { db.structureTypeDao().upsertAll(it) }
+                    // F10: old backups have no structure_types file. Refill the
+                    // defaults, "other" and every key used by a structure.
+                    StructureTypeRepair.ensure(db)
                 }
 
                 // The DB is committed. Now put the staged photos into place.

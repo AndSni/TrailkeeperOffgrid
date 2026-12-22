@@ -388,10 +388,10 @@ object ShareBundle {
                         val fixed = targetProjectId?.let { pid -> rows.map { it.copy(projectId = pid) } } ?: rows
                         db.structureDao().upsertAll(fixed)
                     }
-                    p.tables["structure_types"]?.let { json ->
-                        list<StructureTypeEntity>(json).mapNotNull { it.sanitized() }
-                            .forEach { db.structureTypeDao().upsert(it) }
-                    }
+                    // The share's own type rows are not copied (they could reorder
+                    // or flood the user's list). The repair adds only the types
+                    // that the imported structures use, at the end of the list.
+                    StructureTypeRepair.ensure(db)
                 }
 
                 // The DB is committed. Move the staged photos into photos/.

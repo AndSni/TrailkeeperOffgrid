@@ -67,6 +67,14 @@ class StructuresViewModel(private val projectId: String) : ViewModel() {
             .observeForProject(projectId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    fun addStructureType(label: String, onAdded: (String) -> Unit) {
+        viewModelScope.launch {
+            runCatching { LocalStore.ensureStructureType(label) }
+                .onSuccess(onAdded)
+                .onFailure { e -> _message.value = e.message ?: "Couldn't add the type" }
+        }
+    }
+
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 

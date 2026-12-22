@@ -9,12 +9,17 @@ import com.asnidev.trailkeeperoffgrid.data.Identity
 import com.asnidev.trailkeeperoffgrid.data.LocalStore
 import com.asnidev.trailkeeperoffgrid.data.MapDisplayPrefs
 import com.asnidev.trailkeeperoffgrid.data.MapScopePrefs
+import com.asnidev.trailkeeperoffgrid.data.OfflineEstimate
 import com.asnidev.trailkeeperoffgrid.data.OfflineMaps
 import com.asnidev.trailkeeperoffgrid.data.Reminders
 import com.asnidev.trailkeeperoffgrid.data.ThemePrefs
 import com.asnidev.trailkeeperoffgrid.data.local.ProjectEntity
 import com.asnidev.trailkeeperoffgrid.data.local.StructureTypeEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailkeeperDb
+import kotlinx.coroutines.Job
+import org.maplibre.android.geometry.LatLngBounds
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,16 +28,45 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/** Shortest time between two progress updates of the download UI. */
+private const val MAX_AREA_NAME = 80
+private const val PROGRESS_UI_MS = 500L
+
 data class RegionDownloadUi(
     val completed: Long = 0,
     val required: Long = 0,
     val bytes: Long = 0,
     val running: Boolean = true,
     val error: String? = null,
+    /** Offline-store id of the region once it exists. */
+    val regionId: Long? = null,
+    /** Fixed size estimate shown as the total, see OfflineEstimate. */
+    val fallbackBytes: Long? = null,
 ) {
     val fraction: Float
         get() = if (required > 0) (completed.toFloat() / required).coerceIn(0f, 1f) else 0f
+
+    val projectedTotal: Long?
+        get() = OfflineEstimate.displayTotal(bytes, fallbackBytes)
 }
+
+/** "Paused · 34 % · 120 MB" for a region that is not complete. */
+fun pausedText(r: OfflineMaps.DownloadedRegion): String {
+    val pct = if (r.requiredResources > 0)
+        (r.completedResources * 100 / r.requiredResources).coerceIn(0, 99) else 0
+    return "Paused · $pct % · ${humanBytes(r.sizeBytes)}"
+}
+
+/** "Download all" progress: leaf [index] of [count] (1-based) of one country. */
+data class QueueUi(
+    val countryId: String,
+    val countryName: String,
+    val index: Int,
+    val count: Int,
+    val currentName: String,
+    /** True after "Stop after this region": the queue ends when the current region ends. */
+    val stopping: Boolean = false,
+)
 
 data class StorageUi(
     val dbBytes: Long = 0,
@@ -53,6 +87,12 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     val quickPresets = MutableStateFlow<List<OfflineMaps.Preset>>(emptyList())
     val countries = MutableStateFlow<List<OfflineMaps.Preset>>(emptyList())
     val downloadedRegions = MutableStateFlow<List<OfflineMaps.DownloadedRegion>>(emptyList())
+    /** False until the first [refreshRegions] finishes, so the UI does not say "none" too early. */
+    val regionsLoaded = MutableStateFlow(false)
+
+    private val _queue = MutableStateFlow<QueueUi?>(null)
+    /** The running "Download all" queue, or null. In memory only. */
+    val queue: StateFlow<QueueUi?> = _queue.asStateFlow()
 
     /** preset id -> live download state */
     val downloads = MutableStateFlow<Map<String, RegionDownloadUi>>(emptyMap())
@@ -129,6 +169,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshRegions() {
         viewModelScope.launch {
             downloadedRegions.value = runCatching { OfflineMaps.downloaded(ctx) }.getOrDefault(emptyList())
+            regionsLoaded.value = true
         }
     }
 
@@ -140,33 +181,229 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val jobs = HashMap<String, Job>()
+    private var queueJob: Job? = null
+    private var queueStop = false
+
+    /** Key of the [downloads] entry for a stored region: the preset id, else the region id. */
+    fun keyFor(r: OfflineMaps.DownloadedRegion): String =
+        downloads.value.entries.firstOrNull { it.value.regionId == r.id }?.key
+            ?: OfflineMaps.leavesOf(quickPresets.value + countries.value).firstOrNull { it.name == r.name }?.id ?: "region:${r.id}"
+
     fun downloadPreset(preset: OfflineMaps.Preset) {
-        if (downloads.value[preset.id]?.running == true) return
-        downloads.update { it + (preset.id to RegionDownloadUi()) }
-        viewModelScope.launch {
-            OfflineMaps.download(ctx, preset.name, preset.bounds).collect { ev ->
-                when (ev) {
-                    is OfflineMaps.Event.Progress ->
-                        downloads.update {
-                            it + (preset.id to RegionDownloadUi(ev.completed, ev.required, ev.bytes, running = true))
-                        }
-                    OfflineMaps.Event.Complete -> {
-                        downloads.update { it - preset.id }
-                        _message.value = "\"${preset.name}\" saved for offline use."
-                        refreshRegions(); refreshStorage()
+        val est = preset.estimate
+        if (preset.regions.isNotEmpty()) {
+            _message.value = "Choose a region of ${preset.name} to download."
+            return
+        }
+        if (est.tooLarge) {
+            _message.value = "That area is too large to download in one go — try a smaller region."
+            return
+        }
+        launchDownload(
+            preset.id, preset.name, est.bytes,
+            OfflineMaps.download(ctx, preset.name, preset.bounds),
+        )
+    }
+
+    /** Leaves of [country] that are not saved complete (matched by name), in list order. */
+    fun remainingLeaves(country: OfflineMaps.Preset): List<OfflineMaps.Preset> {
+        val done = downloadedRegions.value.filter { it.complete }.map { it.name }.toSet()
+        return country.allLeaves().filter { it.name !in done }
+    }
+
+    /** Free bytes of the app storage, 0 when unknown. */
+    fun freeBytes(): Long =
+        runCatching { android.os.StatFs(ctx.filesDir.path).availableBytes }.getOrDefault(0L)
+
+    /**
+     * Downloads all missing regions of [country] one after another. Paused
+     * regions resume. The queue stops on Pause, Cancel, [stopQueue], a failure
+     * or the tile limit; saved regions stay. Calling it again continues.
+     */
+    fun downloadAll(country: OfflineMaps.Preset) {
+        if (queueJob?.isActive == true || jobs.values.any { it.isActive }) {
+            _message.value = "Another map download is running. Pause or cancel it first."
+            return
+        }
+        queueStop = false
+        queueJob = viewModelScope.launch {
+            try {
+                var stored = runCatching { OfflineMaps.downloaded(ctx) }.getOrDefault(emptyList())
+                downloadedRegions.value = stored
+                val todo = remainingLeaves(country)
+                if (todo.isEmpty()) {
+                    _message.value = "All regions of ${country.name} are saved."
+                    return@launch
+                }
+                var allSaved = true
+                for ((i, leaf) in todo.withIndex()) {
+                    if (queueStop) { allSaved = false; break }
+                    _queue.value = QueueUi(country.id, country.name, i + 1, todo.size, leaf.name)
+                    stored = runCatching { OfflineMaps.downloaded(ctx) }.getOrDefault(stored)
+                    downloadedRegions.value = stored
+                    if (stored.any { it.complete && it.name == leaf.name }) continue
+                    val paused = stored.firstOrNull { it.name == leaf.name && !it.complete }
+                    val started = if (paused != null) {
+                        resumeRegion(paused)
+                        jobs[keyFor(paused)]
+                    } else {
+                        downloadPreset(leaf)
+                        jobs[leaf.id]
                     }
-                    is OfflineMaps.Event.Failed -> {
-                        downloads.update { it + (preset.id to RegionDownloadUi(running = false, error = ev.message)) }
-                        _message.value = "Download failed: ${ev.message}"
-                    }
-                    is OfflineMaps.Event.TileLimit -> {
-                        downloads.update {
-                            it + (preset.id to RegionDownloadUi(running = false, error = "area too large"))
-                        }
-                        _message.value = "That area is too large to download in one go — try a smaller region."
+                    if (started == null) { allSaved = false; break }
+                    started.join()
+                    stored = runCatching { OfflineMaps.downloaded(ctx) }.getOrDefault(stored)
+                    downloadedRegions.value = stored
+                    if (queueStop || stored.none { it.complete && it.name == leaf.name }) {
+                        allSaved = false
+                        break
                     }
                 }
+                if (allSaved) _message.value = "All regions of ${country.name} are saved."
+            } finally {
+                _queue.value = null
+                queueJob = null
             }
+        }
+    }
+
+    /** Stops the "Download all" queue after the current region; it does not touch that region. */
+    fun stopQueue() {
+        queueStop = true
+        _queue.value = _queue.value?.copy(stopping = true)
+    }
+
+    /**
+     * Downloads a user-chosen box. The key is "area:<name>"; the name is made
+     * unique among stored regions and presets. Returns true when it started.
+     */
+    fun downloadArea(name: String, west: Double, south: Double, east: Double, north: Double): Boolean {
+        if (!west.isFinite() || !south.isFinite() || !east.isFinite() || !north.isFinite()) return false
+        if (west >= east || south >= north) return false
+        val est = OfflineEstimate.estimate(west, south, east, north)
+        if (est.tooLarge) {
+            _message.value = "That area is too large to download in one go — zoom in."
+            return false
+        }
+        val taken = downloadedRegions.value.map { it.name }.toSet() +
+            OfflineMaps.leavesOf(quickPresets.value + countries.value).map { it.name }
+        // No control characters (a pasted newline) and a sane length: the name
+        // goes into the region metadata and every list row.
+        val base = name.filterNot { it.isISOControl() }.trim().take(MAX_AREA_NAME).trim().ifBlank { return false }
+        var unique = base
+        var n = 2
+        while (unique in taken || "area:$unique" in downloads.value) unique = "$base ($n)".also { n++ }
+        return launchDownload(
+            "area:$unique", unique, est.bytes,
+            OfflineMaps.download(ctx, unique, LatLngBounds.from(north, east, south, west)),
+        )
+    }
+
+    /** Continues a paused or incomplete region. MapLibre keeps the finished tiles. */
+    fun resumeRegion(r: OfflineMaps.DownloadedRegion) {
+        // Same number as before the download when the region is a known country.
+        val fallback = OfflineMaps.leavesOf(quickPresets.value + countries.value).firstOrNull { it.name == r.name }?.estimate?.bytes
+            ?: if (r.requiredResources > 0) OfflineEstimate.bytesForResources(r.requiredResources) else null
+        launchDownload(
+            keyFor(r), r.name, fallback, OfflineMaps.resume(ctx, r.id),
+            RegionDownloadUi(r.completedResources, r.requiredResources, r.sizeBytes, regionId = r.id, fallbackBytes = fallback),
+        )
+    }
+
+    private fun launchDownload(
+        key: String,
+        name: String,
+        fallback: Long?,
+        flow: Flow<OfflineMaps.Event>,
+        initial: RegionDownloadUi = RegionDownloadUi(fallbackBytes = fallback),
+    ): Boolean {
+        if (jobs.values.any { it.isActive }) {
+            _message.value = "Another map download is running. Pause or cancel it first."
+            return false
+        }
+        downloads.update { it + (key to initial) }
+        val job = viewModelScope.launch {
+            // MapLibre reports progress after every resource (hundreds per
+            // second). One UI update per report re-laid out the whole Settings
+            // screen and blocked the main thread (ANR), so progress is limited
+            // to one update per PROGRESS_UI_MS. Other events pass at once.
+            var lastProgressUi = 0L
+            try {
+                flow.collect { ev ->
+                    val cur = downloads.value[key] ?: initial
+                    when (ev) {
+                        is OfflineMaps.Event.Created -> {
+                            downloads.update { it + (key to cur.copy(regionId = ev.id)) }
+                            refreshRegions()
+                        }
+                        is OfflineMaps.Event.Progress -> {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (now - lastProgressUi >= PROGRESS_UI_MS || ev.completed >= ev.required) {
+                                lastProgressUi = now
+                                downloads.update {
+                                    it + (key to cur.copy(
+                                        completed = ev.completed, required = ev.required,
+                                        bytes = ev.bytes, running = true, error = null,
+                                    ))
+                                }
+                            }
+                        }
+                        OfflineMaps.Event.Complete -> {
+                            downloads.update { it - key }
+                            _message.value = "\"$name\" saved for offline use."
+                            refreshRegions(); refreshStorage()
+                        }
+                        is OfflineMaps.Event.Retrying -> {
+                            val text = "Slow network. Retrying\u2026 (${ev.message.take(60)})"
+                            if (cur.error != text) {
+                                downloads.update { it + (key to cur.copy(running = true, error = text)) }
+                            }
+                        }
+                        is OfflineMaps.Event.Failed -> {
+                            downloads.update { it + (key to cur.copy(running = false, error = ev.message)) }
+                            _message.value = "Download failed: ${ev.message}"
+                            refreshRegions(); refreshStorage()
+                        }
+                        is OfflineMaps.Event.TileLimit -> {
+                            downloads.update { it + (key to cur.copy(running = false, error = "area too large")) }
+                            _message.value = "That area is too large to download in one go — try a smaller region."
+                            refreshRegions(); refreshStorage()
+                        }
+                    }
+                }
+            } finally {
+                jobs.remove(key)
+            }
+        }
+        jobs[key] = job
+        return true
+    }
+
+    /** Stops the download and keeps the region; it shows as paused and can resume. */
+    fun pauseDownload(key: String) {
+        stopQueue()
+        val job = jobs[key]
+        viewModelScope.launch {
+            job?.cancelAndJoin()
+            downloads.update { it - key }
+            refreshRegions(); refreshStorage()
+        }
+    }
+
+    /** Stops the download and deletes the region (the UI asks first). */
+    fun cancelDownload(key: String) {
+        stopQueue()
+        val job = jobs[key]
+        viewModelScope.launch {
+            job?.cancelAndJoin()
+            // Read the id after the job ends: a Created event can arrive
+            // while the job stops.
+            val id = downloads.value[key]?.regionId
+            downloads.update { it - key }
+            if (id != null) OfflineMaps.delete(ctx, id)
+            _message.value = "Download cancelled."
+            refreshRegions(); refreshStorage()
         }
     }
 

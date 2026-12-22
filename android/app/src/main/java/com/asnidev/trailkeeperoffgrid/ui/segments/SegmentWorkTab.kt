@@ -14,7 +14,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -33,7 +36,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -47,8 +57,10 @@ import com.asnidev.trailkeeperoffgrid.ui.common.SortMenuButton
 import com.asnidev.trailkeeperoffgrid.ui.common.rememberListSort
 import com.asnidev.trailkeeperoffgrid.ui.common.sortedBy
 import com.asnidev.trailkeeperoffgrid.model.RollupGroupDto
+import com.asnidev.trailkeeperoffgrid.ui.common.ScrollToTopOnSortChange
+import androidx.compose.foundation.lazy.rememberLazyListState
 
-private val GROUP_BYS = listOf("job_type" to "Job type", "trail" to "Trail", "member" to "Member", "week" to "Week")
+private val GROUP_BYS = listOf("job_type" to "Job type", "trail" to "Trail", "week" to "Week")
 
 @Composable
 fun SegmentWorkTab(vm: SegmentWorkViewModel, trails: List<TrailEntity>, hasLocation: Boolean) {
@@ -65,8 +77,13 @@ fun SegmentWorkTab(vm: SegmentWorkViewModel, trails: List<TrailEntity>, hasLocat
     val saving by vm.saving.collectAsState()
     val message by vm.message.collectAsState()
     var measuring by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<SegmentRecordRow?>(null) }
+    val listState = rememberLazyListState()
+    // 3 fixed items come first: timer, divider, insights. The sort row is item 3.
+    ScrollToTopOnSortChange(listState, recordSort, index = 3)
 
-    LaunchedEffect(Unit) { vm.loadRollup() }
+    // Reload the productivity summary whenever the project's records change.
+    LaunchedEffect(allRecords) { vm.loadRollup() }
 
     if (measuring) {
         val unit = jobTypes.firstOrNull { it.id == timer.jobTypeId }?.unit ?: ""
@@ -80,6 +97,23 @@ fun SegmentWorkTab(vm: SegmentWorkViewModel, trails: List<TrailEntity>, hasLocat
             onCancel = { measuring = false },
         )
         return
+    }
+
+    editing?.let { rec ->
+        EditWorkRecordDialog(
+            record = rec,
+            jobTypes = jobTypes,
+            trails = trails,
+            onDismiss = { editing = null },
+            onSave = { jt, q, secs, crew, trail, notes ->
+                vm.updateRecord(rec.id, jt, q, secs, crew, trail, notes)
+                editing = null
+            },
+            onDelete = {
+                vm.deleteRecord(rec.id)
+                editing = null
+            },
+        )
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -101,9 +135,10 @@ fun SegmentWorkTab(vm: SegmentWorkViewModel, trails: List<TrailEntity>, hasLocat
         }
 
         if (jobTypes.isEmpty()) {
+            LaunchedEffect(Unit) { vm.ensureJobTypes() }
             Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    "No job types yet. An org admin defines them (8 are seeded on registration).",
+                    "Loading job types…",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -113,6 +148,7 @@ fun SegmentWorkTab(vm: SegmentWorkViewModel, trails: List<TrailEntity>, hasLocat
 
         LazyColumn(
             Modifier.fillMaxSize(),
+            state = listState,
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -130,7 +166,7 @@ fun SegmentWorkTab(vm: SegmentWorkViewModel, trails: List<TrailEntity>, hasLocat
                         SortMenuButton(recordSort, setRecordSort)
                     }
                 }
-                items(records, key = { it.id }) { RecordCard(it) }
+                items(records, key = { it.id }) { r -> RecordCard(r, onClick = { editing = r }) }
             }
         }
     }
@@ -235,8 +271,8 @@ private fun SaveForm(
             }
             if (measured) {
                 Text(
-                    if (unit == "m2") "≈ ${measuredPreview!!.toInt()} m² (server confirms)"
-                    else "≈ %.2f km (server confirms)".format(measuredPreview),
+                    if (unit == "m2") "≈ ${measuredPreview!!.toInt()} m²"
+                    else "≈ %.2f km".format(measuredPreview),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 TextButton(onClick = vm::clearMeasurement) { Text("Clear") }
@@ -323,8 +359,14 @@ private fun SaveForm(
 }
 
 @Composable
-private fun RecordCard(r: SegmentRecordRow) {
-    Card(Modifier.fillMaxWidth()) {
+private fun RecordCard(r: SegmentRecordRow, onClick: () -> Unit) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().semantics {
+            role = Role.Button
+            onClick(label = "Edit work record", action = null)
+        },
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(r.jobLabel, style = MaterialTheme.typography.titleMedium)
             Text(
@@ -340,6 +382,181 @@ private fun RecordCard(r: SegmentRecordRow) {
                 r.vsExpectedMinPerUnit?.let { DeltaTag(it) }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EditWorkRecordDialog(
+    record: SegmentRecordRow,
+    jobTypes: List<com.asnidev.trailkeeperoffgrid.data.local.JobTypeEntity>,
+    trails: List<TrailEntity>,
+    onDismiss: () -> Unit,
+    onSave: (String?, Double, Int, Int, String?, String) -> Unit,
+    onDelete: () -> Unit,
+) {
+    var jobTypeId by rememberSaveable { mutableStateOf(record.jobTypeId) }
+    var quantity by rememberSaveable { mutableStateOf(trimNum(record.quantity)) }
+    var hours by rememberSaveable { mutableStateOf((record.activeSeconds / 3600).toString()) }
+    var minutes by rememberSaveable { mutableStateOf((record.activeSeconds % 3600 / 60).toString()) }
+    var crew by rememberSaveable { mutableStateOf(record.crewSize.toString()) }
+    var trailId by rememberSaveable { mutableStateOf(record.trailId) }
+    var notes by rememberSaveable { mutableStateOf(record.notes) }
+    var jobMenu by remember { mutableStateOf(false) }
+    var trailMenu by remember { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+
+    val jt = jobTypes.firstOrNull { it.id == jobTypeId }
+    val unit = jt?.unit ?: record.unit
+    // A field the user did not change keeps its exact stored value: the
+    // shown text is rounded (quantity to 2 decimals, time to minutes).
+    val initialQuantity = remember(record.id) { trimNum(record.quantity) }
+    val initialHours = remember(record.id) { (record.activeSeconds / 3600).toString() }
+    val initialMinutes = remember(record.id) { (record.activeSeconds % 3600 / 60).toString() }
+    val qtyValue =
+        if (quantity == initialQuantity) record.quantity
+        else quantity.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }
+    val hoursValue = if (hours.isBlank()) 0 else hours.trim().toIntOrNull()
+    val minutesValue = if (minutes.isBlank()) 0 else minutes.trim().toIntOrNull()
+    val seconds =
+        if (hours == initialHours && minutes == initialMinutes) record.activeSeconds
+        else if (hoursValue != null && minutesValue != null && hoursValue in 0..9999 && minutesValue in 0..59) {
+            hoursValue * 3600 + minutesValue * 60
+        } else {
+            0
+        }
+    val crewValue = crew.trim().toIntOrNull()
+    val valid = qtyValue != null && qtyValue >= 0 && seconds > 0 && crewValue != null && crewValue in 1..99
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit work record") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box {
+                    OutlinedButton(onClick = { jobMenu = true }) {
+                        Text(jt?.label ?: record.jobLabel)
+                    }
+                    DropdownMenu(expanded = jobMenu, onDismissRequest = { jobMenu = false }) {
+                        jobTypes.forEach { t ->
+                            DropdownMenuItem(
+                                text = { Text(t.label) },
+                                onClick = {
+                                    jobTypeId = t.id
+                                    jobMenu = false
+                                },
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = quantity,
+                    onValueChange = { quantity = it },
+                    label = { Text("Quantity ($unit)") },
+                    singleLine = true,
+                    isError = qtyValue == null || qtyValue < 0,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = hours,
+                        onValueChange = { hours = it.filter(Char::isDigit).take(4) },
+                        label = { Text("Hours") },
+                        singleLine = true,
+                        isError = seconds <= 0,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = minutes,
+                        onValueChange = { minutes = it.filter(Char::isDigit).take(2) },
+                        label = { Text("Minutes") },
+                        singleLine = true,
+                        isError = seconds <= 0,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                OutlinedTextField(
+                    value = crew,
+                    onValueChange = { crew = it.filter(Char::isDigit).take(2) },
+                    label = { Text("Crew size (1-99)") },
+                    singleLine = true,
+                    isError = crewValue == null || crewValue !in 1..99,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Box {
+                    OutlinedButton(onClick = { trailMenu = true }) {
+                        Text(trails.firstOrNull { it.id == trailId }?.name ?: "No trail")
+                    }
+                    DropdownMenu(expanded = trailMenu, onDismissRequest = { trailMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("No trail") },
+                            onClick = {
+                                trailId = null
+                                trailMenu = false
+                            },
+                        )
+                        trails.forEach { tr ->
+                            DropdownMenuItem(
+                                text = { Text(tr.name) },
+                                onClick = {
+                                    trailId = tr.id
+                                    trailMenu = false
+                                },
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Notes") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    onClick = { confirmDelete = true },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("Delete")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = valid,
+                onClick = { onSave(jobTypeId, qtyValue ?: 0.0, seconds, crewValue ?: 1, trailId, notes) },
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete this work record?") },
+            text = { Text("You cannot undo this.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Keep") } },
+        )
     }
 }
 

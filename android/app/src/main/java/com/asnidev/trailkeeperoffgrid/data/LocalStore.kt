@@ -209,7 +209,32 @@ object LocalStore {
     private fun photosRoot(): File =
         File(appContext.getExternalFilesDir(null), "photos").apply { mkdirs() }
 
-    fun taskPhotoDir(taskId: String): File = File(photosRoot(), taskId).apply { mkdirs() }
+    /** Report folders are "report-<id>" in the same root, so a task id with
+     * that prefix (from a crafted share) could reach a report's photos. */
+    fun taskPhotoDir(taskId: String): File {
+        require(!taskId.startsWith("report-")) { "Bad task id" }
+        return photoSubdir(taskId)
+    }
+
+    /** A folder directly inside [photosRoot]. Task and report ids can come
+     * from a restored backup or a shared bundle, so an id such as ".." or
+     * "a/../.." must not point outside the photos folder (a task delete
+     * would then delete that folder recursively). */
+    private fun photoSubdir(name: String): File {
+        val root = photosRoot().canonicalFile
+        val dir = File(root, name)
+        require(name.isNotBlank() && dir.canonicalFile.parentFile == root) { "Bad photo folder name" }
+        return dir.apply { mkdirs() }
+    }
+
+    /** Deletes a source JPEG only if it is a file inside the cache folder. */
+    private fun deleteIfInCache(f: File) {
+        runCatching {
+            val cache = appContext.cacheDir.canonicalPath + File.separator
+            val c = f.canonicalFile
+            if (c.isFile && c.path.startsWith(cache)) c.delete()
+        }
+    }
 
     /** A `photosJson.url` value is just a plain string round-tripped through
      * backup import (see [Backup.importWorkspace]) — a tampered backup could
@@ -229,7 +254,7 @@ object LocalStore {
             val photoId = newId()
             val dest = File(taskPhotoDir(taskId), "$photoId.jpg")
             jpeg.copyTo(dest, overwrite = true)
-            jpeg.delete()
+            deleteIfInCache(jpeg)
             val arr = JsonParser.parseString(t.photosJson.ifBlank { "[]" }).asJsonArray
             val obj = com.google.gson.JsonObject().apply {
                 addProperty("id", photoId)
@@ -415,7 +440,9 @@ object LocalStore {
     // ---- structure-type taxonomy ------------------------------------
 
     private fun slugifyTypeKey(label: String): String =
-        label.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+        // Max 64 characters: a longer key would not survive a restore
+        // (see isValidTypeKey).
+        label.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(64).trim('_')
 
     suspend fun addStructureType(label: String) {
         val key = slugifyTypeKey(label)
@@ -423,6 +450,21 @@ object LocalStore {
         require(db.structureTypeDao().getByKey(key) == null) { "\"$label\" already exists" }
         val next = (db.structureTypeDao().maxSortOrder() ?: -1) + 1
         db.structureTypeDao().upsert(StructureTypeEntity(key, next))
+    }
+
+    /** F10 repair: adds defaults (empty table), "other" and every key used
+     * by a structure that is missing from the type list. */
+    suspend fun ensureStructureTypes(): Int =
+        db.withTransaction { StructureTypeRepair.ensure(db) }
+
+    /** Returns the key of the type with this name; adds it if missing. */
+    suspend fun ensureStructureType(label: String): String {
+        val key = slugifyTypeKey(label)
+        require(key.isNotBlank()) { "Type name can't be empty" }
+        if (db.structureTypeDao().getByKey(key) != null) return key
+        val next = (db.structureTypeDao().maxSortOrder() ?: -1) + 1
+        db.structureTypeDao().upsert(StructureTypeEntity(key, next))
+        return key
     }
 
     /** Renaming changes the stable key too, so it cascades to every
@@ -505,8 +547,7 @@ object LocalStore {
 
     // ---- report photos (local files) -------------------------------
 
-    private fun reportPhotoDir(reportId: String): File =
-        File(photosRoot(), "report-$reportId").apply { mkdirs() }
+    private fun reportPhotoDir(reportId: String): File = photoSubdir("report-$reportId")
 
     /** Same shape as [addTaskPhoto], for a trail-condition report. */
     suspend fun addReportPhoto(reportId: String, jpeg: File, caption: String = ""): Unit =
@@ -515,7 +556,7 @@ object LocalStore {
             val photoId = newId()
             val dest = File(reportPhotoDir(reportId), "$photoId.jpg")
             jpeg.copyTo(dest, overwrite = true)
-            jpeg.delete()
+            deleteIfInCache(jpeg)
             val arr = JsonParser.parseString(r.photosJson.ifBlank { "[]" }).asJsonArray
             val obj = com.google.gson.JsonObject().apply {
                 addProperty("id", photoId)
@@ -628,9 +669,8 @@ object LocalStore {
             }
         val source = if (measured != null) "measured" else req.quantitySource
 
-        val personHours = req.activeSeconds / 3600.0 * req.crewSize
-        val rate = if (quantity > 0) req.activeSeconds / 60.0 / quantity else null
-        val vsExpected = if (rate != null && jt?.expectedRate != null) rate - jt.expectedRate else null
+        val (personHours, rate, vsExpected) =
+            workDerived(req.activeSeconds, req.crewSize, quantity, jt?.expectedRate)
 
         val now = nowIso()
         db.segmentWorkDao().upsert(
@@ -659,6 +699,41 @@ object LocalStore {
         return id
     }
 
+    /** Edit a recorded work item. Geometry, times, equipment and creator stay. */
+    suspend fun updateSegmentWork(
+        id: String,
+        jobTypeId: String?,
+        quantity: Double,
+        activeSeconds: Int,
+        crewSize: Int,
+        trailId: String?,
+        notes: String,
+    ) {
+        val old = db.segmentWorkDao().getById(id) ?: return
+        val jt = jobTypeId?.let { db.jobTypeDao().getById(it) }
+        val unit = jt?.unit ?: old.unit
+        val (personHours, rate, vsExpected) =
+            workDerived(activeSeconds, crewSize, quantity, jt?.expectedRate)
+        db.segmentWorkDao().upsert(
+            old.copy(
+                jobTypeId = jobTypeId,
+                trailId = trailId,
+                quantity = quantity,
+                unit = unit,
+                quantitySource = if (quantity != old.quantity) "manual" else old.quantitySource,
+                activeSeconds = activeSeconds,
+                crewSize = crewSize,
+                notes = notes.trim(),
+                personHours = personHours,
+                rateMinPerUnit = rate,
+                vsExpectedMinPerUnit = vsExpected,
+                updatedAt = nowIso(),
+            )
+        )
+    }
+
+    suspend fun deleteSegmentWork(id: String) = db.segmentWorkDao().deleteById(id)
+
     private fun measureQuantity(geometry: JsonElement, unit: String): Double? {
         val obj = runCatching { geometry.asJsonObject }.getOrNull() ?: return null
         val type = obj.get("type")?.asString ?: return null
@@ -686,7 +761,7 @@ object LocalStore {
     }
 
     /** Client-side equivalent of the backend's
-     * `GET /segment-work/rollup?group_by=job_type|trail|member|week`. */
+     * `GET /segment-work/rollup?group_by=job_type|trail|week`. */
     suspend fun segmentRollup(projectId: String, groupBy: String): RollupDto {
         val recs = db.segmentWorkDao().listForProject(projectId)
         val jobTypes = db.jobTypeDao().listAll().associateBy { it.id }
@@ -695,9 +770,8 @@ object LocalStore {
         data class Key(val key: String, val label: String)
         fun keyOf(r: SegmentWorkEntity): Key = when (groupBy) {
             "trail" -> Key(r.trailId ?: "—", r.trailId?.let { trails[it]?.name } ?: "No trail")
-            "member" -> Key(r.createdById ?: "—", Identity.displayName())
             "week" -> {
-                val wk = r.startedAt.take(10)
+                val wk = isoWeekKey(r.startedAt)
                 Key(wk, wk)
             }
             else -> Key(
@@ -727,7 +801,11 @@ object LocalStore {
                 expectedRate = expected,
                 deltaMinPerUnit = delta?.let { round2(it) },
             )
-        }.sortedByDescending { it.totalPersonHours }
+        }.let { gs ->
+            // Weeks: newest first. Other groupings: most person-hours first.
+            if (groupBy == "week") gs.sortedByDescending { it.groupKey }
+            else gs.sortedByDescending { it.totalPersonHours }
+        }
 
         return RollupDto(groupBy = groupBy, groups = groups)
     }
@@ -764,8 +842,7 @@ object LocalStore {
         // this back.
         withContext(Dispatchers.IO) {
             runCatching {
-                val dir = File(appContext.getExternalFilesDir(null), "tracks").apply { mkdirs() }
-                File(dir, "$id.json").writeText(gson.toJson(req.points))
+                trackFile(id)?.writeText(gson.toJson(req.points))
             }
         }
         return TrackDto(
@@ -786,10 +863,18 @@ object LocalStore {
         )
     }
 
+    /** The sidecar file `tracks/<id>.json`, or null if [id] would point
+     * outside the tracks folder (an imported id such as "../photos/x"). */
+    private fun trackFile(id: String): File? = runCatching {
+        val dir = File(appContext.getExternalFilesDir(null), "tracks").apply { mkdirs() }.canonicalFile
+        val f = File(dir, "$id.json")
+        f.takeIf { id.isNotBlank() && it.canonicalFile.parentFile == dir }
+    }.getOrNull()
+
     /** The full recorded point list for a track (lat/lon/ele/time), read from
      * the on-disk sidecar `saveTrack` wrote. Empty for imported/older tracks. */
     fun trackPoints(id: String): List<TrackPointDto> {
-        val f = File(File(appContext.getExternalFilesDir(null), "tracks"), "$id.json")
+        val f = trackFile(id) ?: return emptyList()
         if (!f.exists()) return emptyList()
         return runCatching {
             gson.fromJson(f.readText(), Array<TrackPointDto>::class.java).toList()
@@ -800,7 +885,7 @@ object LocalStore {
         db.trackDao().deleteById(id)
         withContext(Dispatchers.IO) {
             runCatching {
-                File(File(appContext.getExternalFilesDir(null), "tracks"), "$id.json").delete()
+                trackFile(id)?.delete()
             }
         }
     }
@@ -848,4 +933,19 @@ object LocalStore {
             runCatching { File(appContext.getExternalFilesDir(null), "tracks").deleteRecursively() }
         }
     }
+}
+
+/** Derived values of a work record: person-hours, rate (min per unit) and
+ * the difference to the expected rate. Rate and difference are null when the
+ * quantity is 0; the difference is also null without an expected rate. */
+internal fun workDerived(
+    activeSeconds: Int,
+    crewSize: Int,
+    quantity: Double,
+    expectedRate: Double?,
+): Triple<Double, Double?, Double?> {
+    val personHours = activeSeconds / 3600.0 * crewSize
+    val rate = if (quantity > 0) activeSeconds / 60.0 / quantity else null
+    val vsExpected = if (rate != null && expectedRate != null) rate - expectedRate else null
+    return Triple(personHours, rate, vsExpected)
 }

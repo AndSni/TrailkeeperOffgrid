@@ -1,5 +1,6 @@
 package com.asnidev.trailkeeperoffgrid.ui.projects
 
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -37,6 +38,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,9 +57,8 @@ import coil.compose.AsyncImage
 import com.asnidev.trailkeeperoffgrid.data.ImageCompress
 import com.asnidev.trailkeeperoffgrid.data.LocalStore
 import com.asnidev.trailkeeperoffgrid.data.local.TaskEntity
-import com.google.gson.Gson
+import com.google.gson.JsonParser
 import java.io.File
-import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,16 +66,108 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 data class TaskPhotoRef(val id: String = "", val caption: String = "", val url: String = "")
 
-private val gson = Gson()
-private val PHOTO_LIST = object : TypeToken<List<TaskPhotoRef>>() {}.type
-
 /** Parses `photosJson` and drops any entry whose `url` doesn't resolve inside
  * our own photos dir — a restored backup is untrusted input (see
  * [LocalStore.isOwnedPhotoPath]), and both the strip and the full-screen
- * viewer read `url` straight off the filesystem. */
+ * viewer read `url` straight off the filesystem.
+ *
+ * Parsed by hand, not with Gson reflection: the code never constructs
+ * [TaskPhotoRef] directly, so R8 removed the class from the release build
+ * and every non-empty list crashed with a ClassCastException. */
 fun parseTaskPhotos(json: String): List<TaskPhotoRef> =
-    runCatching { gson.fromJson<List<TaskPhotoRef>>(json, PHOTO_LIST) }.getOrDefault(emptyList())
-        .filter { LocalStore.isOwnedPhotoPath(it.url) }
+    runCatching {
+        JsonParser.parseString(json.ifBlank { "[]" }).asJsonArray.mapNotNull { el ->
+            val o = if (el.isJsonObject) el.asJsonObject else return@mapNotNull null
+            fun str(key: String): String =
+                o.get(key)?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+            TaskPhotoRef(id = str("id"), caption = str("caption"), url = str("url"))
+        }
+    }.getOrDefault(emptyList())
+        .filter { it.id.isNotEmpty() && LocalStore.isOwnedPhotoPath(it.url) }
+
+/** Camera + gallery + compress, shared by the photo strip and the new-task
+ * dialog. [onFile] gets a compressed JPEG in `cacheDir`. The raw camera file
+ * is deleted after the compress step. */
+class PhotoCapture(
+    val working: Boolean,
+    val takePhoto: () -> Unit,
+    val pickPhoto: () -> Unit,
+)
+
+@Composable
+fun rememberPhotoCapture(onFile: (File) -> Unit): PhotoCapture {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var working by remember { mutableStateOf(false) }
+    var pendingCameraPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val currentOnFile by rememberUpdatedState(onFile)
+
+    fun uploadFrom(uri: Uri, rawToDelete: File?) {
+        working = true
+        scope.launch {
+            val file =
+                withContext(Dispatchers.IO) {
+                    val result = runCatching { ImageCompress.compressForUpload(context, uri) }.getOrNull()
+                    if (rawToDelete != null && isInCameraCaptures(context, rawToDelete)) {
+                        runCatching { rawToDelete.delete() }
+                    }
+                    result
+                }
+            working = false
+            if (file != null) currentOnFile(file)
+        }
+    }
+
+    val picker =
+        rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            if (uri != null) uploadFrom(uri, null)
+        }
+
+    val cameraLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+            val path = pendingCameraPath
+            pendingCameraPath = null
+            if (path != null) {
+                val raw = File(path)
+                if (success) {
+                    val uri =
+                        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", raw)
+                    uploadFrom(uri, raw)
+                } else if (isInCameraCaptures(context, raw)) {
+                    runCatching { raw.delete() }
+                }
+            }
+        }
+
+    return PhotoCapture(
+        working = working,
+        takePhoto = {
+            val dir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
+            val file = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            pendingCameraPath = file.absolutePath
+            cameraLauncher.launch(uri)
+        },
+        pickPhoto = {
+            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        },
+    )
+}
+
+private fun isInCameraCaptures(context: Context, f: File): Boolean =
+    runCatching {
+            f.canonicalFile.parentFile == File(context.cacheDir, "camera_captures").canonicalFile
+        }
+        .getOrDefault(false)
+
+/** Deletes [f] only if it is a file inside `cacheDir`. */
+fun deleteCacheFile(context: Context, f: File) {
+    runCatching {
+        val root = context.cacheDir.canonicalFile
+        val c = f.canonicalFile
+        if (c.isFile && c.path.startsWith(root.path + File.separator)) c.delete()
+    }
+}
 
 /** A photo strip for anything that carries a `photosJson` column of
  * `[{id, caption, url}]` — tasks and trail-condition reports share the
@@ -85,46 +179,12 @@ fun TaskPhotoStrip(
     onDelete: (photoId: String) -> Unit,
     onOpen: (url: String) -> Unit,
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val photos = remember(photosJson) { parseTaskPhotos(photosJson) }
-    var working by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<TaskPhotoRef?>(null) }
     var showAddChooser by remember { mutableStateOf(false) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
-    fun uploadFrom(uri: Uri) {
-        working = true
-        scope.launch {
-            val file =
-                withContext(Dispatchers.IO) {
-                    runCatching { ImageCompress.compressForUpload(context, uri) }.getOrNull()
-                }
-            working = false
-            if (file != null) onUpload(file)
-        }
-    }
-
-    val picker =
-        rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            if (uri != null) uploadFrom(uri)
-        }
-
-    val cameraLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
-            val uri = pendingCameraUri
-            pendingCameraUri = null
-            if (success && uri != null) uploadFrom(uri)
-        }
-
-    fun launchCamera() {
-        val dir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
-        val file = File(dir, "capture_${System.currentTimeMillis()}.jpg")
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        pendingCameraUri = uri
-        cameraLauncher.launch(uri)
-    }
-
+    val capture = rememberPhotoCapture(onFile = onUpload)
+    val working = capture.working
     Text("Photos (${photos.size})", style = MaterialTheme.typography.labelLarge)
     Text(
         "Tap to view · hold to delete",
@@ -182,15 +242,13 @@ fun TaskPhotoStrip(
                     TextButton(
                         onClick = {
                             showAddChooser = false
-                            launchCamera()
+                            capture.takePhoto()
                         }
                     ) { Text("Take photo") }
                     TextButton(
                         onClick = {
                             showAddChooser = false
-                            picker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
+                            capture.pickPhoto()
                         }
                     ) { Text("Choose from gallery") }
                 }
@@ -204,7 +262,7 @@ fun TaskPhotoStrip(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Delete photo?") },
-            text = { Text("This removes the photo for everyone. It can't be undone.") },
+            text = { Text("This deletes the photo from this phone. You cannot undo this.") },
             confirmButton = {
                 TextButton(
                     onClick = {

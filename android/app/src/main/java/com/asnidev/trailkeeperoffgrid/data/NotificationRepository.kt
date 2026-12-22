@@ -6,11 +6,10 @@ import java.time.Instant
 import kotlinx.coroutines.flow.Flow
 
 /**
- * The local reminder inbox. In Trailkeeper this polled `GET /notifications`;
- * Offgrid has no server, so rows are only ever written locally — by a future
- * `WorkManager` job that raises "inspection due" / "task overdue" reminders
- * (P4). For now it just backs the bell badge and the list, both empty until
- * that job lands.
+ * The local reminder inbox (shown as "Reminders" behind the bell). Rows are
+ * written only on the device, by the daily [Reminders] WorkManager job
+ * ("inspection due" / "task overdue"), or restored from a backup. The table
+ * keeps its old name `notifications` so no migration is needed.
  */
 object NotificationRepository {
     private val db get() = TrailkeeperDb.db

@@ -17,6 +17,9 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+// Kept in one place: the changelog copy below uses it too.
+val appVersionCode = 21
+
 android {
     namespace = "com.asnidev.trailkeeperoffgrid"
     compileSdk = 36
@@ -30,8 +33,8 @@ android {
         applicationId = "com.trailkeeperoffgrid.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.3.12"
+        versionCode = appVersionCode
+        versionName = "0.3.13"
         // No API base URLs: Trailkeeper Offgrid has no backend. The only
         // network use is the optional map-region download and update check
         // (see docs/BLUEPRINT.md sec 5 / 7.6), which use absolute URLs.
@@ -100,6 +103,23 @@ android {
         buildConfig = true
     }
 }
+
+// Copy only the changelog of the current versionCode into the APK assets
+// (whatsnew/changelog.txt), for the what's new dialog. A plain file copy:
+// no timestamps, no absolute paths, so the build stays reproducible.
+val whatsNewDir = layout.buildDirectory.dir("generated/whatsnew")
+val copyWhatsNew =
+    tasks.register<Copy>("copyWhatsNew") {
+        from(rootProject.file("../metadata/en-US/changelogs/$appVersionCode.txt"))
+        into(whatsNewDir.map { it.dir("whatsnew") })
+        rename { "changelog.txt" }
+    }
+android.sourceSets["main"].assets.srcDir(whatsNewDir)
+tasks
+    .matching {
+        (it.name.startsWith("merge") && it.name.endsWith("Assets")) || it.name.contains("lint", true)
+    }
+    .configureEach { dependsOn(copyWhatsNew) }
 
 // Room is the source of truth here, so the schema is exported and version
 // bumps must ship a tested Migration (docs/BLUEPRINT.md sec 3.4).

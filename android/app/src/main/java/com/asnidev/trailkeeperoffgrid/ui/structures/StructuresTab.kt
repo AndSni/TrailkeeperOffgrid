@@ -25,7 +25,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,6 +36,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -77,6 +81,8 @@ import com.asnidev.trailkeeperoffgrid.model.StructurePatchRequest
 import com.asnidev.trailkeeperoffgrid.ui.common.PointPickerScreen
 import com.asnidev.trailkeeperoffgrid.ui.share.launchShare
 import kotlinx.coroutines.withTimeoutOrNull
+import com.asnidev.trailkeeperoffgrid.ui.common.ScrollToTopOnSortChange
+import androidx.activity.compose.BackHandler
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,13 +110,14 @@ fun StructuresTab(
         }
     val listState = rememberLazyListState()
     ScrollToSaved(listState, sortedStructures, { it.id }, vm.savedStructureId, headerCount = 1)
+    ScrollToTopOnSortChange(listState, sort)
 
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     var editingStructure by remember { mutableStateOf<StructureEntity?>(null) }
     // add flow: "none" | "form" | "picking"
     var addMode by remember { mutableStateOf("none") }
     var addName by remember { mutableStateOf("") }
-    var addType by remember { mutableStateOf("culvert") }
+    var addType by remember { mutableStateOf(DEFAULT_STRUCTURE_TYPE) }
     var addMaterial by remember { mutableStateOf("") }
     var addNotes by remember { mutableStateOf("") }
     var addColor by remember { mutableStateOf("") }
@@ -129,10 +136,12 @@ fun StructuresTab(
         return
     }
     if (addMode == "form") {
+        BackHandler { addMode = "none" }
         AddStructureForm(
             name = addName, onName = { addName = it },
             type = addType, onType = { addType = it },
             types = structureTypes.map { it.key },
+            onAddType = { label, done -> vm.addStructureType(label) { k -> done(k) } },
             material = addMaterial, onMaterial = { addMaterial = it },
             notes = addNotes, onNotes = { addNotes = it },
             color = addColor, onColor = { addColor = it },
@@ -146,7 +155,7 @@ fun StructuresTab(
                     addName, addType, addMaterial, addNotes, addColor,
                     addPoint?.first, addPoint?.second,
                 )
-                addName = ""; addType = "culvert"; addMaterial = ""; addNotes = ""
+                addName = ""; addType = DEFAULT_STRUCTURE_TYPE; addMaterial = ""; addNotes = ""
                 addColor = ""; addPoint = null
                 addMode = "none"
             },
@@ -161,6 +170,7 @@ fun StructuresTab(
 
         val open = structures.firstOrNull { it.id == openId }
         if (open != null) {
+            BackHandler { openId = null }
             StructureDetail(
                 structure = open,
                 inspections = inspections.filter { it.structureId == open.id },
@@ -174,24 +184,27 @@ fun StructuresTab(
                 onDeleteInspection = { id -> vm.deleteInspection(id) },
             )
         } else {
+            Box(Modifier.fillMaxSize()) {
             LazyColumn(
                 Modifier.fillMaxSize(),
                 state = listState,
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Button(onClick = { addMode = "form" }, modifier = Modifier.weight(1f)) {
-                            Text("Add structure")
-                        }
+                        Text(
+                            "Structures (${structures.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
                         SortMenuButton(sort, setSort)
                     }
                 }
                 if (structures.isEmpty()) {
                     item {
                         Text(
-                            "No structures yet. Add culverts, bridges, signs and more here.",
+                            "No structures yet. Tap + to add a culvert, bridge, sign and more.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -248,6 +261,13 @@ fun StructuresTab(
                     }
                 }
             }
+            FloatingActionButton(
+                onClick = { addMode = "form" },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "New structure")
+            }
+            }
         }
     }
 
@@ -255,6 +275,7 @@ fun StructuresTab(
         EditStructureDialog(
             structure = s,
             types = structureTypes.map { it.key },
+            onAddType = { label, done -> vm.addStructureType(label) { k -> done(k) } },
             onDismiss = { editingStructure = null },
             onSave = { req -> vm.patchStructure(s.id, req); editingStructure = null },
             onDelete = { vm.deleteStructure(s.id); editingStructure = null },
@@ -428,6 +449,7 @@ private fun formatInspectedOn(iso: String): String =
 fun EditStructureDialog(
     structure: StructureEntity,
     types: List<String>,
+    onAddType: (String, (String) -> Unit) -> Unit,
     onDismiss: () -> Unit,
     onSave: (StructurePatchRequest) -> Unit,
     onDelete: () -> Unit,
@@ -438,7 +460,6 @@ fun EditStructureDialog(
     var material by remember(structure.id) { mutableStateOf(structure.material) }
     var notes by remember(structure.id) { mutableStateOf(structure.notes) }
     var color by remember(structure.id) { mutableStateOf(structure.color) }
-    var typeMenu by remember { mutableStateOf(false) }
     var statusMenu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
@@ -457,18 +478,8 @@ fun EditStructureDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                StructureTypeField(type, types, { type = it }, onAddType, Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box {
-                        OutlinedButton(onClick = { typeMenu = true }) { Text(type.replace('_', ' ')) }
-                        DropdownMenu(expanded = typeMenu, onDismissRequest = { typeMenu = false }) {
-                            types.forEach { t ->
-                                DropdownMenuItem(
-                                    text = { Text(t.replace('_', ' ')) },
-                                    onClick = { type = t; typeMenu = false },
-                                )
-                            }
-                        }
-                    }
                     Box {
                         OutlinedButton(onClick = { statusMenu = true }) { Text(status.replace('_', ' ')) }
                         DropdownMenu(expanded = statusMenu, onDismissRequest = { statusMenu = false }) {
@@ -617,6 +628,7 @@ private fun AddStructureForm(
     name: String, onName: (String) -> Unit,
     type: String, onType: (String) -> Unit,
     types: List<String>,
+    onAddType: (String, (String) -> Unit) -> Unit,
     material: String, onMaterial: (String) -> Unit,
     notes: String, onNotes: (String) -> Unit,
     color: String, onColor: (String) -> Unit,
@@ -627,7 +639,6 @@ private fun AddStructureForm(
     onCancel: () -> Unit,
     onCreate: () -> Unit,
 ) {
-    var typeMenu by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -640,17 +651,7 @@ private fun AddStructureForm(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        Box {
-            OutlinedButton(onClick = { typeMenu = true }) { Text(type.replace('_', ' ')) }
-            DropdownMenu(expanded = typeMenu, onDismissRequest = { typeMenu = false }) {
-                types.forEach { t ->
-                    DropdownMenuItem(
-                        text = { Text(t.replace('_', ' ')) },
-                        onClick = { onType(t); typeMenu = false },
-                    )
-                }
-            }
-        }
+        StructureTypeField(type, types, onType, onAddType, Modifier.fillMaxWidth())
         OutlinedTextField(
             value = material,
             onValueChange = onMaterial,
@@ -903,6 +904,72 @@ private fun Tag(text: String, color: Color) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+/** New structures start with this type; deleted types also fall back to it. */
+private const val DEFAULT_STRUCTURE_TYPE = "other"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StructureTypeField(
+    type: String,
+    types: List<String>,
+    onType: (String) -> Unit,
+    onAddType: (label: String, onAdded: (String) -> Unit) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var showNew by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }, modifier = modifier) {
+        OutlinedTextField(
+            value = type.replace('_', ' '),
+            onValueChange = {},
+            readOnly = true,
+            singleLine = true,
+            label = { Text("Type") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier.menuAnchor().fillMaxWidth(),
+        )
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            types.forEach { t ->
+                DropdownMenuItem(
+                    text = { Text(t.replace('_', ' ')) },
+                    onClick = { onType(t); expanded = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("New type\u2026") },
+                leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                onClick = { expanded = false; showNew = true },
+                modifier = Modifier.heightIn(min = 48.dp),
+            )
+        }
+    }
+    if (showNew) {
+        var label by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showNew = false },
+            title = { Text("New structure type") },
+            text = {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { v -> label = v.filter { !it.isISOControl() }.take(40) },
+                    label = { Text("Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = label.isNotBlank(),
+                    onClick = { onAddType(label) { key -> onType(key) }; showNew = false },
+                ) { Text("Add") }
+            },
+            dismissButton = { TextButton(onClick = { showNew = false }) { Text("Cancel") } },
         )
     }
 }

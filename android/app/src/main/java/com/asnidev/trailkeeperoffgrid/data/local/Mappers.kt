@@ -331,7 +331,20 @@ fun StructureEntity.sanitized(now: String): StructureEntity? {
     )
 }
 
-fun StructureTypeEntity.sanitized(): StructureTypeEntity? = if (hasKey(key)) this else null
+/** The slug rule for a type key (same shape as `LocalStore.slugifyTypeKey` output). */
+private val TYPE_KEY_RE = Regex("^[a-z0-9_]{1,64}$")
+
+fun isValidTypeKey(key: String?): Boolean = key != null && TYPE_KEY_RE.matches(key)
+
+const val MAX_TYPE_SORT_ORDER = 100_000
+
+/** Drops a row with a blank or non-slug key; clamps sortOrder to 0..[MAX_TYPE_SORT_ORDER]. */
+fun StructureTypeEntity.sanitized(): StructureTypeEntity? {
+    // Gson can put null into a non-null Kotlin field.
+    @Suppress("SENSELESS_COMPARISON")
+    if (key == null || !isValidTypeKey(key)) return null
+    return copy(sortOrder = sortOrder.coerceIn(0, MAX_TYPE_SORT_ORDER))
+}
 
 fun InspectionFormEntity.sanitized(): InspectionFormEntity? {
     if (!hasKey(id)) return null

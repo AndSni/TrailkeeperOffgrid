@@ -46,8 +46,9 @@ fun nameCollator(locale: Locale = Locale.getDefault()): Comparator<String> {
 
 /**
  * Sorts a list. ISO-8601 UTC strings of one format sort correctly as text, and
- * "" (very old rows) is the oldest. Ties go by name (A-Z), then by id, so the
- * order is stable. Pure Kotlin: no Android types, so it runs in a JVM test.
+ * "" (very old rows) is the oldest. Date sorts break ties by id, newest id
+ * first (ids are time-ordered), then by name. Name sorts break ties by id,
+ * ascending. Pure Kotlin: no Android types, so it runs in a JVM test.
  */
 fun <T> List<T>.sortedBy(
     sort: ListSort,
@@ -59,16 +60,17 @@ fun <T> List<T>.sortedBy(
 ): List<T> {
     val byName: Comparator<T> = Comparator { a, b -> collator.compare(name(a), name(b)) }
     val byId: Comparator<T> = Comparator { a, b -> id(a).compareTo(id(b)) }
-    val primary: Comparator<T> =
+    val byIdDesc: Comparator<T> = byId.reversed()
+    val order: Comparator<T> =
         when (sort) {
-            ListSort.MODIFIED -> compareByDescending<T> { modified(it) }
-            ListSort.CREATED -> compareByDescending<T> { created(it) }
-            ListSort.NAME_AZ -> byName
-            ListSort.NAME_ZA -> byName.reversed()
+            // Newer id = newer item: ties go to the newest id first.
+            ListSort.MODIFIED -> compareByDescending<T> { modified(it) }.then(byIdDesc).then(byName)
+            ListSort.CREATED -> compareByDescending<T> { created(it) }.then(byIdDesc).then(byName)
+            // Name sorts: ties use the id, ascending.
+            ListSort.NAME_AZ -> byName.then(byId)
+            ListSort.NAME_ZA -> byName.reversed().then(byId)
         }
-    // For a name sort, ties still use A-Z then id (reversed() applies to the
-    // primary only).
-    return sortedWith(primary.then(byName).then(byId))
+    return sortedWith(order)
 }
 
 /** The saved sort of [list] and a setter that stores it. */
@@ -85,23 +87,44 @@ fun rememberListSort(list: SortList): Pair<ListSort, (ListSort) -> Unit> {
 @Composable
 fun SortMenuButton(current: ListSort, onSelect: (ListSort) -> Unit, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
-    IconButton(onClick = { open = true }, modifier = modifier) {
-        Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort")
+    // The menu shares a Box with the icon, so it opens at the icon and not at
+    // the start of the parent row.
+    androidx.compose.foundation.layout.Box(modifier) {
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            ListSort.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.label) },
+                    onClick = {
+                        open = false
+                        onSelect(option)
+                    },
+                    trailingIcon = {
+                        if (option == current) {
+                            Icon(Icons.Default.Check, contentDescription = "Selected", modifier = Modifier.size(18.dp))
+                        }
+                    },
+                )
+            }
+        }
     }
-    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-        ListSort.entries.forEach { option ->
-            DropdownMenuItem(
-                text = { Text(option.label) },
-                onClick = {
-                    open = false
-                    onSelect(option)
-                },
-                trailingIcon = {
-                    if (option == current) {
-                        Icon(Icons.Default.Check, contentDescription = "Selected", modifier = Modifier.size(18.dp))
-                    }
-                },
-            )
+}
+
+/**
+ * Scrolls [state] to [index] (the first sorted item or its list header) when
+ * [sort] changes. It does nothing on the first composition, so a screen that
+ * comes back with the same sort keeps its scroll position.
+ */
+@Composable
+fun ScrollToTopOnSortChange(state: LazyListState, sort: ListSort, index: Int = 0) {
+    val lastSort = remember { arrayOf(sort) }
+    val currentIndex by rememberUpdatedState(index)
+    LaunchedEffect(sort) {
+        if (lastSort[0] != sort) {
+            lastSort[0] = sort
+            state.scrollToItem(currentIndex)
         }
     }
 }

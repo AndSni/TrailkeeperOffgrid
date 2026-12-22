@@ -112,6 +112,9 @@ interface SegmentWorkDao {
     @Query("SELECT * FROM segment_work WHERE projectId = :projectId ORDER BY startedAt DESC")
     suspend fun listForProject(projectId: String): List<SegmentWorkEntity>
 
+    @Query("SELECT * FROM segment_work WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): SegmentWorkEntity?
+
     @Query("DELETE FROM segment_work WHERE id = :id") suspend fun deleteById(id: String)
 
     @Query("DELETE FROM segment_work WHERE projectId = :projectId")
@@ -142,6 +145,10 @@ interface StructureDao {
             "WHERE structureType = :oldType"
     )
     suspend fun renameType(oldType: String, newType: String, updatedAt: String)
+
+    /** Every type key that a structure uses (for the type-list repair). */
+    @Query("SELECT DISTINCT structureType FROM structures")
+    suspend fun distinctTypes(): List<String>
 }
 
 @Dao
@@ -150,6 +157,11 @@ interface StructureTypeDao {
 
     @Query("SELECT * FROM structure_types ORDER BY sortOrder ASC")
     fun observeAll(): Flow<List<StructureTypeEntity>>
+
+    @Query("SELECT * FROM structure_types ORDER BY sortOrder ASC")
+    suspend fun listAll(): List<StructureTypeEntity>
+
+    @Upsert suspend fun upsertAll(rows: List<StructureTypeEntity>)
 
     @Query("SELECT * FROM structure_types WHERE key = :key") suspend fun getByKey(key: String): StructureTypeEntity?
 
@@ -319,4 +331,5 @@ interface BackupDao {
     @Query("SELECT * FROM inspections") suspend fun inspections(): List<InspectionEntity>
     @Query("SELECT * FROM tracks") suspend fun tracks(): List<TrackEntity>
     @Query("SELECT * FROM trail_reports") suspend fun trailReports(): List<TrailReportEntity>
+    @Query("SELECT * FROM structure_types ORDER BY sortOrder ASC") suspend fun structureTypes(): List<StructureTypeEntity>
 }

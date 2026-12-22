@@ -11,6 +11,10 @@ android/.kotlin/
 *.keystore
 *.jks
 android/keystore.properties
+*.p12
+*.pem
+.env
+.env.*
 
 # --- OS / editor ---
 .DS_Store
@@ -19,3 +23,10 @@ android/keystore.properties
 # --- Claude Code ---
 .claude/settings.local.json
 .claude/worktrees/
+
+# --- Offline regions generator cache ---
+tools/offline_regions/.cache/
+
+# Python bytecode (tools/)
+__pycache__/
+*.pyc

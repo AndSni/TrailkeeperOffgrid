@@ -32,6 +32,7 @@ import com.asnidev.trailkeeperoffgrid.data.local.TrackEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
 import com.asnidev.trailkeeperoffgrid.location.freshLocation
 import com.asnidev.trailkeeperoffgrid.ui.map.MapGeo
+import com.asnidev.trailkeeperoffgrid.ui.map.defaultCameraPosition
 import kotlinx.coroutines.launch
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -43,6 +44,7 @@ import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.sources.GeoJsonSource
+import androidx.activity.compose.BackHandler
 
 private val STYLE_URL get() = com.asnidev.trailkeeperoffgrid.ui.map.MapStyle.URL
 private const val SRC = "pick-pt"
@@ -67,6 +69,7 @@ fun PointPickerScreen(
     onDone: (Double, Double) -> Unit,
     onCancel: () -> Unit,
 ) {
+    BackHandler(onBack = onCancel)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -82,12 +85,15 @@ fun PointPickerScreen(
             onCreate(null)
             addOnDidFailLoadingMapListener { if (styleHolder[0] == null) mapUnavailable = true }
             getMapAsync { map ->
-                val start = initial ?: (56.95 to 24.6)
                 map.cameraPosition =
-                    CameraPosition.Builder()
-                        .target(LatLng(start.first, start.second))
-                        .zoom(if (initial != null) 15.0 else 6.0)
-                        .build()
+                    if (initial != null) {
+                        CameraPosition.Builder()
+                            .target(LatLng(initial.first, initial.second))
+                            .zoom(15.0)
+                            .build()
+                    } else {
+                        defaultCameraPosition(context)
+                    }
                 map.setStyle(Style.Builder().fromUri(STYLE_URL)) { style ->
                     styleHolder[0] = style
                     mapUnavailable = false

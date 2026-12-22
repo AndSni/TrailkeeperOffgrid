@@ -47,6 +47,9 @@ data class SegmentRecordRow(
     val startedAt: String,
     val createdAt: String = "",
     val updatedAt: String = "",
+    val jobTypeId: String? = null,
+    val trailId: String? = null,
+    val notes: String = "",
 )
 
 /**
@@ -56,6 +59,10 @@ data class SegmentRecordRow(
  * has the full picture. Saving is online-only (BLUEPRINT sec 10).
  */
 class SegmentWorkViewModel(private val projectId: String) : ViewModel() {
+
+    fun ensureJobTypes() {
+        viewModelScope.launch { runCatching { LocalStore.seedIfEmpty() } }
+    }
     private val db = TrailkeeperDb.db
 
     val jobTypes: StateFlow<List<JobTypeEntity>> =
@@ -83,6 +90,9 @@ class SegmentWorkViewModel(private val projectId: String) : ViewModel() {
                     startedAt = r.startedAt,
                     createdAt = r.createdAt,
                     updatedAt = r.updatedAt,
+                    jobTypeId = r.jobTypeId,
+                    trailId = r.trailId,
+                    notes = r.notes,
                 )
             }
         }
@@ -184,6 +194,30 @@ class SegmentWorkViewModel(private val projectId: String) : ViewModel() {
         ticker?.cancel()
         clearMeasurement()
         _timer.value = TimerState()
+    }
+
+    fun updateRecord(
+        id: String,
+        jobTypeId: String?,
+        quantity: Double,
+        activeSeconds: Int,
+        crewSize: Int,
+        trailId: String?,
+        notes: String,
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                LocalStore.updateSegmentWork(id, jobTypeId, quantity, activeSeconds, crewSize, trailId, notes)
+            }
+                .onFailure { e -> _message.value = e.message ?: "Couldn't update the record" }
+        }
+    }
+
+    fun deleteRecord(id: String) {
+        viewModelScope.launch {
+            runCatching { LocalStore.deleteSegmentWork(id) }
+                .onFailure { e -> _message.value = e.message ?: "Couldn't delete the record" }
+        }
     }
 
     fun save(

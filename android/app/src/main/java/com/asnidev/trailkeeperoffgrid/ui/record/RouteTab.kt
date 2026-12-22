@@ -74,6 +74,8 @@ import com.asnidev.trailkeeperoffgrid.ui.common.rememberListSort
 import com.asnidev.trailkeeperoffgrid.ui.common.sortedBy
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import com.asnidev.trailkeeperoffgrid.ui.common.ScrollToTopOnSortChange
+import androidx.compose.foundation.lazy.rememberLazyListState
 
 private val PRIORITIES = listOf("low", "medium", "high", "urgent")
 
@@ -92,6 +94,7 @@ fun RouteTab(projectId: String, activity: String, hasLocation: Boolean) {
 
     val (trackSort, setTrackSort) = rememberListSort(SortList.ROUTES)
     val (reportSort, setReportSort) = rememberListSort(SortList.REPORTS)
+    val listState = rememberLazyListState()
     val tracks = remember(allTracks, trackSort) {
         allTracks.sortedBy(trackSort, { it.id }, { it.name }, { it.createdAt }, { it.updatedAt })
     }
@@ -99,6 +102,14 @@ fun RouteTab(projectId: String, activity: String, hasLocation: Boolean) {
         allReports.filter { it.projectId == projectId }
             .sortedBy(reportSort, { it.id }, { TrailReports.label(it.kind) }, { it.createdAt }, { it.updatedAt })
     }
+
+    // Fixed items: record card, report button, GPX button, divider (0-3).
+    // The reports header is item 4 (when there are reports); the routes header
+    // follows the reports, their divider included.
+    val reportsHeader = 4
+    val routesHeader = if (reports.isEmpty()) 4 else 4 + 1 + reports.size + 1
+    ScrollToTopOnSortChange(listState, reportSort, index = reportsHeader)
+    ScrollToTopOnSortChange(listState, trackSort, index = routesHeader)
 
     var message by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -131,6 +142,7 @@ fun RouteTab(projectId: String, activity: String, hasLocation: Boolean) {
 
         LazyColumn(
             Modifier.fillMaxSize(),
+            state = listState,
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

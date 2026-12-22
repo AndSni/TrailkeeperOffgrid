@@ -48,12 +48,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.asnidev.trailkeeperoffgrid.data.NotificationRepository
 import com.asnidev.trailkeeperoffgrid.data.SortList
+import com.asnidev.trailkeeperoffgrid.ui.common.OfflineMapBanner
 import com.asnidev.trailkeeperoffgrid.ui.common.ScrollToSaved
 import com.asnidev.trailkeeperoffgrid.ui.common.SortMenuButton
 import com.asnidev.trailkeeperoffgrid.ui.common.rememberListSort
 import com.asnidev.trailkeeperoffgrid.ui.common.sortedBy
 import com.asnidev.trailkeeperoffgrid.data.local.ProjectEntity
 import kotlinx.coroutines.withTimeoutOrNull
+import com.asnidev.trailkeeperoffgrid.ui.common.ScrollToTopOnSortChange
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,6 +63,7 @@ fun ProjectListScreen(
     onOpenProject: (id: String, name: String) -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenOfflineMaps: () -> Unit,
     vm: ProjectListViewModel = viewModel(),
 ) {
     val s by vm.state.collectAsState()
@@ -77,6 +80,7 @@ fun ProjectListScreen(
         }
     val listState = rememberLazyListState()
     ScrollToSaved(listState, sortedProjects, { it.id }, vm.savedProjectId)
+    ScrollToTopOnSortChange(listState, sort)
 
     Scaffold(
         topBar = {
@@ -86,7 +90,7 @@ fun ProjectListScreen(
                     SortMenuButton(sort, setSort)
                     IconButton(onClick = onOpenNotifications) {
                         BadgedBox(badge = { if (unread > 0) Badge { Text("$unread") } }) {
-                            Icon(Icons.Default.Notifications, contentDescription = "Notifications")
+                            Icon(Icons.Default.Notifications, contentDescription = "Reminders")
                         }
                     }
                     IconButton(onClick = onOpenSettings) {
@@ -101,7 +105,9 @@ fun ProjectListScreen(
             }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Column(Modifier.fillMaxSize().padding(padding)) {
+        OfflineMapBanner(onDownload = onOpenOfflineMaps)
+        Box(Modifier.fillMaxSize().weight(1f)) {
             when {
                 s.loading ->
                     CircularProgressIndicator(Modifier.align(Alignment.Center))
@@ -122,7 +128,7 @@ fun ProjectListScreen(
                     LazyColumn(
                         Modifier.fillMaxSize(),
                         state = listState,
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(sortedProjects, key = { it.id }) { p ->
@@ -170,6 +176,7 @@ fun ProjectListScreen(
                         }
                     }
             }
+        }
         }
     }
 
@@ -290,8 +297,8 @@ private fun EditProjectDialog(
             title = { Text("Delete project?") },
             text = {
                 Text(
-                    "\"${project.name}\" and its tasks, work logs, routes and messages will " +
-                        "be removed. Trails, structures and trail reports are shared and stay."
+                    "\"${project.name}\" and its tasks, task notes, work records, routes and inspections " +
+                        "will be removed. Trails, structures and trail reports are shared and stay."
                 )
             },
             confirmButton = {

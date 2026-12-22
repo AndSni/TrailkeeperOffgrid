@@ -39,7 +39,7 @@ class ListSortTest {
     }
 
     @Test
-    fun equalDatesTieByNameThenId() {
+    fun equalDatesTieByIdNewestFirst() {
         val t = "2026-05-05T00:00:00Z"
         val list =
             listOf(
@@ -48,8 +48,15 @@ class ListSortTest {
                 Item("1", "Zed", t, t),
                 Item("4", "alpha", t, t),
             )
-        assertEquals(listOf("4", "2", "3", "1"), list.sort(ListSort.MODIFIED))
-        assertEquals(listOf("4", "2", "3", "1"), list.sort(ListSort.CREATED))
+        assertEquals(listOf("4", "3", "2", "1"), list.sort(ListSort.MODIFIED))
+        assertEquals(listOf("4", "3", "2", "1"), list.sort(ListSort.CREATED))
+    }
+
+    @Test
+    fun equalModifiedDatesSortNewestIdFirst() {
+        val t = "2026-06-06T00:00:00Z"
+        val list = listOf(Item("a1", "x", t, t), Item("a3", "y", t, t), Item("a2", "z", t, t))
+        assertEquals(listOf("a3", "a2", "a1"), list.sort(ListSort.MODIFIED))
     }
 
     @Test

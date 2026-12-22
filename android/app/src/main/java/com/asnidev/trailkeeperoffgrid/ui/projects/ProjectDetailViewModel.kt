@@ -178,10 +178,25 @@ class ProjectDetailViewModel(private val projectId: String) : ViewModel() {
         }
     }
 
-    fun addTask(title: String, priority: String, lat: Double? = null, lon: Double? = null) {
+    fun addTask(
+        title: String,
+        priority: String,
+        lat: Double? = null,
+        lon: Double? = null,
+        photos: List<java.io.File> = emptyList(),
+    ) {
         if (title.isBlank()) return
         viewModelScope.launch {
-            runCatching { LocalStore.createTask(projectId, title.trim(), priority, lat, lon) }
+            runCatching {
+                    val id = LocalStore.createTask(projectId, title.trim(), priority, lat, lon)
+                    photos.forEach { f ->
+                        runCatching { LocalStore.addTaskPhoto(id, f) }
+                            .onFailure { e ->
+                                sync.update { it.copy(error = e.message ?: "Couldn't save the photo") }
+                            }
+                    }
+                    id
+                }
                 .onSuccess { _savedTaskId.tryEmit(it) }
                 .onFailure { e -> sync.update { it.copy(error = e.message ?: "Couldn't add the task") } }
         }
