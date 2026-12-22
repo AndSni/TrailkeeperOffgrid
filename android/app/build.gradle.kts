@@ -17,9 +17,6 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-// Kept in one place: the changelog copy below uses it too.
-val appVersionCode = 21
-
 android {
     namespace = "com.asnidev.trailkeeperoffgrid"
     compileSdk = 36
@@ -33,7 +30,9 @@ android {
         applicationId = "com.trailkeeperoffgrid.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = appVersionCode
+        // Keep a literal number here: F-Droid's update check and
+        // .github/workflows/release.yml read it with a regex.
+        versionCode = 21
         versionName = "0.3.13"
         // No API base URLs: Trailkeeper Offgrid has no backend. The only
         // network use is the optional map-region download and update check
@@ -110,7 +109,7 @@ android {
 val whatsNewDir = layout.buildDirectory.dir("generated/whatsnew")
 val copyWhatsNew =
     tasks.register<Copy>("copyWhatsNew") {
-        from(rootProject.file("../metadata/en-US/changelogs/$appVersionCode.txt"))
+        from(rootProject.file("../metadata/en-US/changelogs/${android.defaultConfig.versionCode}.txt"))
         into(whatsNewDir.map { it.dir("whatsnew") })
         rename { "changelog.txt" }
     }
