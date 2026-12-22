@@ -31,7 +31,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +67,11 @@ import com.asnidev.trailkeeperoffgrid.record.TrackRecorder
 import com.asnidev.trailkeeperoffgrid.record.TrackRecordingService
 import com.asnidev.trailkeeperoffgrid.location.freshLocation
 import com.asnidev.trailkeeperoffgrid.ui.share.launchShare
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.asnidev.trailkeeperoffgrid.data.SortList
+import com.asnidev.trailkeeperoffgrid.ui.common.SortMenuButton
+import com.asnidev.trailkeeperoffgrid.ui.common.rememberListSort
+import com.asnidev.trailkeeperoffgrid.ui.common.sortedBy
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -78,14 +82,23 @@ private val PRIORITIES = listOf("low", "medium", "high", "urgent")
 fun RouteTab(projectId: String, activity: String, hasLocation: Boolean) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val rec by TrackRecorder.state.collectAsState()
-    val tracks by remember(projectId) {
+    val rec by TrackRecorder.state.collectAsStateWithLifecycle()
+    val allTracks by remember(projectId) {
         TrailkeeperDb.db.trackDao().observeForProject(projectId)
-    }.collectAsState(initial = emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val allReports by remember {
         TrailkeeperDb.db.trailReportDao().observeForOrg(Identity.ORG_ID)
-    }.collectAsState(initial = emptyList())
-    val reports = allReports.filter { it.projectId == projectId }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val (trackSort, setTrackSort) = rememberListSort(SortList.ROUTES)
+    val (reportSort, setReportSort) = rememberListSort(SortList.REPORTS)
+    val tracks = remember(allTracks, trackSort) {
+        allTracks.sortedBy(trackSort, { it.id }, { it.name }, { it.createdAt }, { it.updatedAt })
+    }
+    val reports = remember(allReports, reportSort, projectId) {
+        allReports.filter { it.projectId == projectId }
+            .sortedBy(reportSort, { it.id }, { TrailReports.label(it.kind) }, { it.createdAt }, { it.updatedAt })
+    }
 
     var message by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -224,10 +237,14 @@ fun RouteTab(projectId: String, activity: String, hasLocation: Boolean) {
 
             if (reports.isNotEmpty()) {
                 item {
-                    Text(
-                        "Condition reports (${reports.count { it.resolvedAt == null }} open)",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Condition reports (${reports.count { it.resolvedAt == null }} open)",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SortMenuButton(reportSort, setReportSort)
+                    }
                 }
                 items(reports, key = { it.id }) { r ->
                     ReportCard(
@@ -248,7 +265,16 @@ fun RouteTab(projectId: String, activity: String, hasLocation: Boolean) {
                     )
                 }
             } else {
-                item { Text("Routes (${tracks.size})", style = MaterialTheme.typography.titleSmall) }
+                item {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Routes (${tracks.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SortMenuButton(trackSort, setTrackSort)
+                    }
+                }
                 items(tracks, key = { it.id }) { t ->
                     TrackCard(t, onLongPressDelete = { pendingDeleteTrack = t })
                 }

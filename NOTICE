@@ -1,0 +1,42 @@
+Trailkeeper Offgrid
+Copyright (C) 2026 AndSni
+https://github.com/AndSni/TrailkeeperOffgrid
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, version 3 only (see the LICENSE file), with the
+additional terms below.
+
+ADDITIONAL TERMS (GNU GPL version 3, section 7)
+
+These terms apply to version 0.3.12 and later. They are additional terms
+under section 7 of the GNU GPL version 3. They add no other restriction.
+
+1. Attribution (section 7(b)).
+   If you convey this program, a modified version of it, or a work based on
+   it, you must keep the attribution notice below. Show it in the
+   "Appropriate Legal Notices" of the program (for example, the About or
+   License screen) and in the README or the store description of your
+   version:
+
+       Based on Trailkeeper Offgrid by AndSni
+       Original app: https://github.com/AndSni/TrailkeeperOffgrid
+       Feedback on the original app:
+       https://github.com/AndSni/TrailkeeperOffgrid/issues
+
+   The two links must be visible to the user and must open the addresses
+   above.
+
+2. Marking of modified versions (section 7(c)).
+   A modified version must state clearly that it is modified and that it is
+   not the original app. Do not tell or imply that the original author made,
+   supports or approves a modified version.
+
+3. Name (section 7(e)).
+   This license gives no right to use the name "Trailkeeper Offgrid" or the
+   app icon as the name or the icon of a modified version. Give your
+   modified version a different name and a different icon. You can use the
+   name in the attribution notice of term 1.
+
+Versions before 0.3.12 were released under GPL-3.0-only without these
+additional terms. The copies of those versions stay under those terms.

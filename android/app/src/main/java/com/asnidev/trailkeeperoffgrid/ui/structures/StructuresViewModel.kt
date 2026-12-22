@@ -15,9 +15,12 @@ import com.asnidev.trailkeeperoffgrid.model.StructureCreateRequest
 import com.asnidev.trailkeeperoffgrid.model.StructurePatchRequest
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -70,6 +73,11 @@ class StructuresViewModel(private val projectId: String) : ViewModel() {
     private val _saving = MutableStateFlow(false)
     val saving: StateFlow<Boolean> = _saving.asStateFlow()
 
+    private val _savedStructureId = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /** Id of the structure just created or edited (the list scrolls to it). */
+    val savedStructureId: SharedFlow<String> = _savedStructureId.asSharedFlow()
+
     fun addStructure(
         name: String,
         type: String,
@@ -95,6 +103,7 @@ class StructuresViewModel(private val projectId: String) : ViewModel() {
                     )
                 )
             }
+                .onSuccess { _savedStructureId.tryEmit(it) }
                 .onFailure { e -> _message.value = e.message ?: "Couldn't create the structure" }
             _saving.value = false
         }
@@ -103,6 +112,7 @@ class StructuresViewModel(private val projectId: String) : ViewModel() {
     fun patchStructure(id: String, req: StructurePatchRequest) {
         viewModelScope.launch {
             runCatching { LocalStore.updateStructure(id, req) }
+                .onSuccess { _savedStructureId.tryEmit(id) }
                 .onFailure { e -> _message.value = e.message ?: "Couldn't update the structure" }
         }
     }

@@ -21,6 +21,7 @@ import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailReportEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailkeeperDb
 import com.asnidev.trailkeeperoffgrid.data.local.WorkLogEntity
+import com.asnidev.trailkeeperoffgrid.data.local.sanitized
 import com.asnidev.trailkeeperoffgrid.model.TrackCreateRequest
 import com.asnidev.trailkeeperoffgrid.model.TrackPointDto
 import com.google.gson.Gson
@@ -28,12 +29,15 @@ import com.google.gson.GsonBuilder
 import java.io.BufferedInputStream
 import java.io.File
 import java.time.Instant
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private val Context.backupStore by preferencesDataStore(name = "trailkeeper_offgrid_backup")
@@ -136,23 +140,56 @@ object Backup {
         }
     }
 
+    /** The table files that a restore reads. Other `data/` entries are skipped. */
+    private val TABLES = setOf(
+        "projects", "trails", "tasks", "work_logs", "project_members", "messages", "notifications",
+        "job_types", "segment_work", "structures", "inspection_forms", "inspections", "tracks", "trail_reports",
+    )
+
+    /**
+     * Restore order, so that a failure before the DB commit changes nothing:
+     *  1. Stream the zip. Known JSON tables go to memory (each one limited by
+     *     [ZipSafety.MAX_JSON_ENTRY_BYTES]). Each photo goes straight to a
+     *     staging folder `cacheDir/restore-<uuid>/` (no full photo in RAM),
+     *     with the entry-count, total-size and zip-slip checks of [ZipSafety].
+     *  2. Parse and sanitize all tables (old files can miss fields).
+     *  3. Write the DB in one transaction (replace: wipe first).
+     *  4. Only after the commit: move staging into `photos/` (replace: the
+     *     old `photos/` is kept as `photos.old` until the move succeeds).
+     * The staging folder is always deleted at the end.
+     */
     suspend fun importWorkspace(context: Context, src: Uri, replace: Boolean): Result =
+        ZipSafety.importLock.withLock { importWorkspaceLocked(context, src, replace) }
+
+    private suspend fun importWorkspaceLocked(context: Context, src: Uri, replace: Boolean): Result =
         withContext(Dispatchers.IO) {
             val db = TrailkeeperDb.db
+            val filesDir = context.getExternalFilesDir(null)
+                ?: return@withContext Result(false, "Storage is not available")
+            val photoRoot = File(filesDir, "photos").canonicalFile
+            runCatching { ZipSafety.deleteStaleStaging(context.cacheDir) }
+            val staging = File(context.cacheDir, ZipSafety.RESTORE_PREFIX + UUID.randomUUID()).canonicalFile
             try {
+                if (!staging.mkdirs()) return@withContext Result(false, "Couldn't create a temporary folder")
                 val json = HashMap<String, String>()
-                val photos = ArrayList<Pair<String, ByteArray>>()
                 context.contentResolver.openInputStream(src)?.use { raw ->
                     ZipInputStream(BufferedInputStream(raw)).use { zip ->
+                        val extractor = ZipSafety.Extractor(staging)
                         var e: ZipEntry? = zip.nextEntry
                         while (e != null) {
+                            extractor.onEntry()
                             val name = e.name
                             when {
-                                name.startsWith("data/") && name.endsWith(".json") ->
-                                    json[name.removePrefix("data/").removeSuffix(".json")] =
-                                        zip.readBytes().toString(Charsets.UTF_8)
+                                name.startsWith("data/") && name.endsWith(".json") -> {
+                                    val table = name.removePrefix("data/").removeSuffix(".json")
+                                    if (table in TABLES) {
+                                        json[table] = ZipSafety.readBounded(zip, ZipSafety.MAX_JSON_ENTRY_BYTES, name)
+                                            .toString(Charsets.UTF_8)
+                                    }
+                                }
+                                // Zip-slip: the extractor rejects an entry that resolves outside staging.
                                 name.startsWith("photos/") && !e.isDirectory ->
-                                    photos.add(name.removePrefix("photos/") to zip.readBytes())
+                                    extractor.extract(name.removePrefix("photos/"), zip)
                             }
                             zip.closeEntry()
                             e = zip.nextEntry
@@ -162,37 +199,61 @@ object Backup {
 
                 if (json.isEmpty()) return@withContext Result(false, "Not a Trailkeeper Offgrid backup")
 
+                // Parse + sanitize before the transaction: a bad file fails here,
+                // with the DB and photos/ not touched.
+                val now = Instant.now().toString()
+                val projects = json["projects"]?.let { list<ProjectEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                val trails = json["trails"]?.let { list<TrailEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                val tasks = json["tasks"]?.let { list<TaskEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                val workLogs = json["work_logs"]?.let { list<WorkLogEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                val members = json["project_members"]?.let { list<ProjectMemberEntity>(it).mapNotNull { r -> r.sanitized() } }
+                val messages = json["messages"]?.let { list<MessageEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                val notifications = json["notifications"]?.let { list<NotificationEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                val jobTypes = json["job_types"]?.let { list<JobTypeEntity>(it).mapNotNull { r -> r.sanitized() } }
+                val segmentWork = json["segment_work"]?.let { list<SegmentWorkEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                val structures = json["structures"]?.let { list<StructureEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                val forms = json["inspection_forms"]?.let { list<InspectionFormEntity>(it).mapNotNull { r -> r.sanitized() } }
+                val inspections = json["inspections"]?.let { list<InspectionEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                val tracks = json["tracks"]?.let { list<TrackEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                val reports = json["trail_reports"]?.let { list<TrailReportEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+
                 db.withTransaction {
                     if (replace) db.clearAllTables()
-                    json["projects"]?.let { db.projectDao().upsertAll(list<ProjectEntity>(it)) }
-                    json["trails"]?.let { db.trailDao().upsertAll(list<TrailEntity>(it)) }
-                    json["tasks"]?.let { db.taskDao().upsertAll(list<TaskEntity>(it)) }
-                    json["work_logs"]?.let { db.workLogDao().upsertAll(list<WorkLogEntity>(it)) }
-                    json["project_members"]?.let { db.projectMemberDao().upsertAll(list<ProjectMemberEntity>(it)) }
-                    json["messages"]?.let { db.messageDao().upsertAll(list<MessageEntity>(it)) }
-                    json["notifications"]?.let { db.notificationDao().upsertAll(list<NotificationEntity>(it)) }
-                    json["job_types"]?.let { db.jobTypeDao().upsertAll(list<JobTypeEntity>(it)) }
-                    json["segment_work"]?.let { db.segmentWorkDao().upsertAll(list<SegmentWorkEntity>(it)) }
-                    json["structures"]?.let { db.structureDao().upsertAll(list<StructureEntity>(it)) }
-                    json["inspection_forms"]?.let { db.inspectionFormDao().upsertAll(list<InspectionFormEntity>(it)) }
-                    json["inspections"]?.let { db.inspectionDao().upsertAll(list<InspectionEntity>(it)) }
-                    json["tracks"]?.let { db.trackDao().upsertAll(list<TrackEntity>(it)) }
-                    json["trail_reports"]?.let { db.trailReportDao().upsertAll(list<TrailReportEntity>(it)) }
+                    projects?.let { db.projectDao().upsertAll(it) }
+                    trails?.let { db.trailDao().upsertAll(it) }
+                    tasks?.let { db.taskDao().upsertAll(it) }
+                    workLogs?.let { db.workLogDao().upsertAll(it) }
+                    members?.let { db.projectMemberDao().upsertAll(it) }
+                    messages?.let { db.messageDao().upsertAll(it) }
+                    notifications?.let { db.notificationDao().upsertAll(it) }
+                    jobTypes?.let { db.jobTypeDao().upsertAll(it) }
+                    segmentWork?.let { db.segmentWorkDao().upsertAll(it) }
+                    structures?.let { db.structureDao().upsertAll(it) }
+                    forms?.let { db.inspectionFormDao().upsertAll(it) }
+                    inspections?.let { db.inspectionDao().upsertAll(it) }
+                    tracks?.let { db.trackDao().upsertAll(it) }
+                    reports?.let { db.trailReportDao().upsertAll(it) }
                 }
 
-                val photoRoot = File(context.getExternalFilesDir(null), "photos").canonicalFile
-                if (replace) runCatching { photoRoot.deleteRecursively() }
-                for ((rel, bytes) in photos) {
-                    val out = File(photoRoot, rel).canonicalFile
-                    if (!out.path.startsWith(photoRoot.path + File.separator)) {
-                        continue // zip entry tries to write outside photos/ - reject it
-                    }
-                    out.parentFile?.mkdirs()
-                    out.writeBytes(bytes)
+                // The DB is committed. Now put the staged photos into place.
+                try {
+                    if (replace) ZipSafety.replaceTree(staging, photoRoot)
+                    else ZipSafety.moveTree(staging, photoRoot, overwrite = true)
+                } catch (e: Exception) {
+                    return@withContext Result(
+                        false,
+                        "Data restored, but the photos failed: ${e.message ?: "unknown error"}",
+                    )
                 }
                 Result(true, "Restored ${json.size} data files")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                Result(false, "The backup file is too large to restore on this phone")
             } catch (e: Exception) {
                 Result(false, e.message ?: "Restore failed")
+            } finally {
+                runCatching { staging.deleteRecursively() }
             }
         }
 
@@ -200,9 +261,11 @@ object Backup {
     // trick was found on-device to hand Gson a type it resolves to raw
     // LinkedTreeMap elements instead of T (see ShareBundle.kt), which made
     // every restore fail with a ClassCastException.
+    // filterNotNull: a `null` element in the JSON array is dropped.
     private inline fun <reified T> list(json: String): List<T> {
         val type = com.google.gson.reflect.TypeToken.getParameterized(List::class.java, T::class.java).type
-        return plain.fromJson(json, type)
+        val parsed: List<T?>? = plain.fromJson(json, type)
+        return parsed.orEmpty().filterNotNull()
     }
 
     // ---- GPX (routes & trails) -------------------------------------

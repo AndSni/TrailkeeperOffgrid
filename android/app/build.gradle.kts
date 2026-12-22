@@ -30,8 +30,8 @@ android {
         applicationId = "com.trailkeeperoffgrid.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.3.11"
+        versionCode = 20
+        versionName = "0.3.12"
         // No API base URLs: Trailkeeper Offgrid has no backend. The only
         // network use is the optional map-region download and update check
         // (see docs/BLUEPRINT.md sec 5 / 7.6), which use absolute URLs.
@@ -56,11 +56,23 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Falls back to the debug signing config when keystore.properties
-            // is absent (local `assembleRelease` without secrets).
+            // No META-INF/version-control-info.textproto: it records how the
+            // source was checked out, which F-Droid's build would have to
+            // reproduce byte for byte.
+            vcsInfo.include = false
+            // Unsigned when keystore.properties is absent (F-Droid builds
+            // this way). Never falls back to the debug key.
             signingConfig =
                 if (keystoreProperties.isNotEmpty()) signingConfigs.getByName("release")
-                else signingConfigs.getByName("debug")
+                else null
+        }
+    }
+
+    // Store native libraries compressed. AGP 8 stores them uncompressed by
+    // default, which made the MapLibre .so files about 42 MB larger.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
         }
     }
 

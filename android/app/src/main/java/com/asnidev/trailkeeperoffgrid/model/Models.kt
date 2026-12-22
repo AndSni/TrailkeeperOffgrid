@@ -22,6 +22,8 @@ data class ProjectDto(
     val description: String,
     val activity: String,
     val status: String,
+    @SerializedName("created_at") val createdAt: String = "",
+    @SerializedName("updated_at") val updatedAt: String = "",
 )
 
 data class TrailDto(
@@ -34,6 +36,8 @@ data class TrailDto(
     val source: String,
     @SerializedName("length_m") val lengthM: Double,
     val geometry: JsonElement?, // GeoJSON LineString
+    @SerializedName("created_at") val createdAt: String = "",
+    @SerializedName("updated_at") val updatedAt: String = "",
 )
 
 data class TaskPhotoDto(
@@ -57,6 +61,7 @@ data class TaskDto(
     @SerializedName("assignee_ids") val assigneeIds: List<String> = emptyList(),
     val photos: List<TaskPhotoDto> = emptyList(),
     @SerializedName("updated_at") val updatedAt: String,
+    @SerializedName("created_at") val createdAt: String = "",
 )
 
 data class WorkLogDto(
@@ -119,6 +124,8 @@ data class SegmentWorkDto(
     @SerializedName("person_hours") val personHours: Double,
     @SerializedName("rate_min_per_unit") val rateMinPerUnit: Double?,
     @SerializedName("vs_expected_min_per_unit") val vsExpectedMinPerUnit: Double?,
+    @SerializedName("created_at") val createdAt: String = "",
+    @SerializedName("updated_at") val updatedAt: String = "",
 )
 
 data class StructureDto(
@@ -134,6 +141,8 @@ data class StructureDto(
     @SerializedName("installed_on") val installedOn: String?,
     @SerializedName("inspection_interval_days") val inspectionIntervalDays: Int?,
     val notes: String,
+    @SerializedName("created_at") val createdAt: String = "",
+    @SerializedName("updated_at") val updatedAt: String = "",
 )
 
 data class InspectionFieldDto(
@@ -180,6 +189,8 @@ data class TrackDto(
     @SerializedName("point_count") val pointCount: Int,
     val geometry: JsonElement?, // GeoJSON LineString
     @SerializedName("recorded_by_id") val recordedById: String?,
+    @SerializedName("created_at") val createdAt: String = "",
+    @SerializedName("updated_at") val updatedAt: String = "",
 )
 
 data class TrackPointDto(

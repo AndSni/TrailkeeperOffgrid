@@ -10,16 +10,20 @@ import com.asnidev.trailkeeperoffgrid.data.local.TaskEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrackEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailkeeperDb
+import com.asnidev.trailkeeperoffgrid.data.local.sanitized
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonParser
 import java.io.BufferedInputStream
 import java.io.File
 import java.time.Instant
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -225,42 +229,64 @@ object ShareBundle {
         val manifest: Map<String, Any?>,
         val scope: Scope,
         val tables: Map<String, String>,
-        val photos: List<Pair<String, ByteArray>>,
     )
 
-    private suspend fun read(context: Context, src: Uri): Parsed? = withContext(Dispatchers.IO) {
+    /** The table files that an import reads. Other `data/` entries are skipped. */
+    private val TABLES = setOf("projects", "tasks", "tracks", "trails", "structures", "structure_types")
+
+    /**
+     * Streams the bundle with the limits of [ZipSafety]. With [staging] set,
+     * photos go to that folder (zip-slip and size checks). With [staging]
+     * null (peek), only `manifest.json` and `data/projects.json` are read
+     * and photos are skipped. Returns null for a file that is not one of
+     * our bundles. Throws on a limit, I/O or zip error.
+     */
+    private fun read(context: Context, src: Uri, staging: File?): Parsed? {
         val tables = HashMap<String, String>()
-        val photos = ArrayList<Pair<String, ByteArray>>()
         var manifestJson: String? = null
         context.contentResolver.openInputStream(src)?.use { raw ->
             ZipInputStream(BufferedInputStream(raw)).use { zip ->
+                val extractor = staging?.let { ZipSafety.Extractor(it) }
+                var entries = 0
                 var e = zip.nextEntry
-                while (e != null) {
+                // Peek needs nothing after the manifest and the project row.
+                while (e != null && !(staging == null && manifestJson != null && "projects" in tables)) {
+                    if (extractor != null) {
+                        extractor.onEntry()
+                    } else if (++entries > ZipSafety.MAX_ENTRIES) {
+                        throw ZipSafety.LimitException("The file has too many entries")
+                    }
                     val name = e.name
                     when {
-                        name == "manifest.json" -> manifestJson = zip.readBytes().toString(Charsets.UTF_8)
-                        name.startsWith("data/") && name.endsWith(".json") ->
-                            tables[name.removePrefix("data/").removeSuffix(".json")] =
-                                zip.readBytes().toString(Charsets.UTF_8)
-                        name.startsWith("photos/") && !e.isDirectory ->
-                            photos.add(name.removePrefix("photos/") to zip.readBytes())
+                        name == "manifest.json" -> manifestJson =
+                            ZipSafety.readBounded(zip, ZipSafety.MAX_MANIFEST_BYTES, name).toString(Charsets.UTF_8)
+                        name.startsWith("data/") && name.endsWith(".json") -> {
+                            val table = name.removePrefix("data/").removeSuffix(".json")
+                            if (table in TABLES && (staging != null || table == "projects")) {
+                                tables[table] = ZipSafety.readBounded(zip, ZipSafety.MAX_JSON_ENTRY_BYTES, name)
+                                    .toString(Charsets.UTF_8)
+                            }
+                        }
+                        // Zip-slip: the extractor rejects an entry that resolves outside staging.
+                        name.startsWith("photos/") && !e.isDirectory && extractor != null ->
+                            extractor.extract(name.removePrefix("photos/"), zip)
                     }
                     zip.closeEntry()
                     e = zip.nextEntry
                 }
             }
-        } ?: return@withContext null
+        } ?: return null
 
-        val mj = manifestJson ?: return@withContext null
+        val mj = manifestJson ?: return null
         @Suppress("UNCHECKED_CAST")
         val manifest = runCatching { plain.fromJson(mj, Map::class.java) as Map<String, Any?> }.getOrNull()
-            ?: return@withContext null
-        if (manifest["app"] != APP_MARKER || manifest["bundleType"] != BUNDLE_TYPE) return@withContext null
+            ?: return null
+        if (manifest["app"] != APP_MARKER || manifest["bundleType"] != BUNDLE_TYPE) return null
         val scope = (manifest["scope"] as? String)?.let {
             runCatching { Scope.valueOf(it.uppercase()) }.getOrNull()
-        } ?: return@withContext null
+        } ?: return null
 
-        Parsed(manifest, scope, tables, photos)
+        return Parsed(manifest, scope, tables)
     }
 
     /** Reads just enough to show the "Import share" screen — never touches
@@ -268,9 +294,17 @@ object ShareBundle {
      * is already known locally. Returns null for anything that isn't one
      * of our own bundles (wrong app marker, corrupt zip, random file that
      * matched the fallback `.tkshare` intent-filter). */
-    suspend fun peek(context: Context, src: Uri): Preview? = runCatching {
-        val p = read(context, src) ?: return null
-        val project = p.tables["projects"]?.let { list<ProjectEntity>(it).firstOrNull() }
+    suspend fun peek(context: Context, src: Uri): Preview? = withContext(Dispatchers.IO) {
+        peekInner(context, src)
+    }
+
+    // runCatching also catches OutOfMemoryError: a bad file shows "not a share file".
+    private suspend fun peekInner(context: Context, src: Uri): Preview? = runCatching {
+        val p = read(context, src, staging = null) ?: return null
+        val now = Instant.now().toString()
+        val project = p.tables["projects"]?.let {
+            list<ProjectEntity>(it).firstNotNullOfOrNull { r -> r.sanitized(now) }
+        }
         val existsLocally = project?.let { TrailkeeperDb.db.projectDao().getById(it.id) != null } ?: true
         Preview(
             scope = p.scope,
@@ -284,11 +318,25 @@ object ShareBundle {
     /** Applies the bundle. [decision] is required exactly when a prior
      * [peek] reported [Preview.needsProjectDecision] — ignored otherwise. */
     suspend fun import(context: Context, src: Uri, decision: ProjectDecision?): Result =
+        ZipSafety.importLock.withLock { importLocked(context, src, decision) }
+
+    private suspend fun importLocked(context: Context, src: Uri, decision: ProjectDecision?): Result =
         withContext(Dispatchers.IO) {
-            val p = read(context, src) ?: return@withContext Result(false, "Not a Trailkeeper Offgrid share file")
             val db = TrailkeeperDb.db
+            val filesDir = context.getExternalFilesDir(null)
+                ?: return@withContext Result(false, "Storage is not available")
+            runCatching { ZipSafety.deleteStaleStaging(context.cacheDir) }
+            val staging = File(context.cacheDir, ZipSafety.SHARE_IMPORT_PREFIX + UUID.randomUUID()).canonicalFile
             try {
-                val embeddedProject = p.tables["projects"]?.let { list<ProjectEntity>(it).firstOrNull() }
+                if (!staging.mkdirs()) return@withContext Result(false, "Couldn't create a temporary folder")
+                val p = read(context, src, staging)
+                    ?: return@withContext Result(false, "Not a Trailkeeper Offgrid share file")
+                // Old share files can miss fields (Gson gives null): sanitize
+                // every row before use. See Mappers.kt `sanitized`.
+                val now = Instant.now().toString()
+                val embeddedProject = p.tables["projects"]?.let {
+                    list<ProjectEntity>(it).firstNotNullOfOrNull { r -> r.sanitized(now) }
+                }
                 val localProject = embeddedProject?.let { db.projectDao().getById(it.id) }
 
                 val targetProjectId: String?
@@ -321,43 +369,52 @@ object ShareBundle {
                     if (importProjectRow && embeddedProject != null) db.projectDao().upsert(embeddedProject)
 
                     p.tables["tasks"]?.let { json ->
-                        val rows = list<TaskEntity>(json)
+                        val rows = list<TaskEntity>(json).mapNotNull { it.sanitized(now) }
                         val fixed = targetProjectId?.let { pid -> rows.map { it.copy(projectId = pid) } } ?: rows
                         db.taskDao().upsertAll(fixed)
                     }
                     p.tables["tracks"]?.let { json ->
-                        val rows = list<TrackEntity>(json)
+                        val rows = list<TrackEntity>(json).mapNotNull { it.sanitized(now) }
                         val fixed = targetProjectId?.let { pid -> rows.map { it.copy(projectId = pid) } } ?: rows
                         db.trackDao().upsertAll(fixed)
                     }
                     p.tables["trails"]?.let { json ->
-                        val rows = list<TrailEntity>(json)
+                        val rows = list<TrailEntity>(json).mapNotNull { it.sanitized(now) }
                         val fixed = targetProjectId?.let { pid -> rows.map { it.copy(projectId = pid) } } ?: rows
                         db.trailDao().upsertAll(fixed)
                     }
                     p.tables["structures"]?.let { json ->
-                        val rows = list<StructureEntity>(json)
+                        val rows = list<StructureEntity>(json).mapNotNull { it.sanitized(now) }
                         val fixed = targetProjectId?.let { pid -> rows.map { it.copy(projectId = pid) } } ?: rows
                         db.structureDao().upsertAll(fixed)
                     }
                     p.tables["structure_types"]?.let { json ->
-                        list<StructureTypeEntity>(json).forEach { db.structureTypeDao().upsert(it) }
+                        list<StructureTypeEntity>(json).mapNotNull { it.sanitized() }
+                            .forEach { db.structureTypeDao().upsert(it) }
                     }
                 }
 
-                val photoRoot = File(context.getExternalFilesDir(null), "photos").canonicalFile
-                for ((rel, bytes) in p.photos) {
-                    val out = File(photoRoot, rel).canonicalFile
-                    if (!out.path.startsWith(photoRoot.path + File.separator)) {
-                        continue // zip entry tries to write outside photos/ - reject it
-                    }
-                    out.parentFile?.mkdirs()
-                    out.writeBytes(bytes)
+                // The DB is committed. Move the staged photos into photos/.
+                // Merge: a file that already exists there is never overwritten.
+                val photoRoot = File(filesDir, "photos").canonicalFile
+                try {
+                    ZipSafety.moveTree(staging, photoRoot, overwrite = false)
+                } catch (e: Exception) {
+                    return@withContext Result(
+                        false,
+                        "Data imported, but the photos failed: ${e.message ?: "unknown error"}",
+                    )
                 }
 
                 Result(true, describeImport(p.scope, p.tables))
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                Result(false, "The share file is too large to import on this phone")
+            } catch (e: Throwable) {
                 Result(false, e.message ?: "Import failed")
+            } finally {
+                runCatching { staging.deleteRecursively() }
             }
         }
 
@@ -377,8 +434,10 @@ object ShareBundle {
     // was observed on-device to hand Gson a type it resolves to raw
     // LinkedTreeMap elements instead of T - TypeToken.getParameterized is
     // the documented, reliable way to deserialize a generic List<T>.
+    // filterNotNull: a `null` element in the JSON array is dropped.
     private inline fun <reified T> list(json: String): List<T> {
         val type = com.google.gson.reflect.TypeToken.getParameterized(List::class.java, T::class.java).type
-        return plain.fromJson(json, type)
+        val parsed: List<T?>? = plain.fromJson(json, type)
+        return parsed.orEmpty().filterNotNull()
     }
 }

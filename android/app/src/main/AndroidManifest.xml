@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Location is core (GPS puck, route recording, "mark spot") - fine
          only, since every fix comes straight from GPS_PROVIDER
@@ -57,7 +58,6 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
-                <data android:scheme="file" />
                 <data android:mimeType="*/*" />
                 <data android:pathPattern=".*\\.tkshare" />
             </intent-filter>
@@ -67,6 +67,19 @@
             android:name=".record.TrackRecordingService"
             android:exported="false"
             android:foregroundServiceType="location" />
+
+        <!-- No EmojiCompat (pulled in by Compose): on phones with Google Play services it
+             has Play services download an emoji font (about 3 MB) from Google at first
+             start. Emoji come from the system font instead. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            tools:ignore="MissingClass"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                tools:node="remove" />
+        </provider>
 
         <!-- Lets the system camera app write a photo we can then read back,
              for the "take a new photo" option when adding a task/report photo. -->

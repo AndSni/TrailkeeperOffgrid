@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -62,6 +63,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
 import com.asnidev.trailkeeperoffgrid.data.ShareBundle
+import com.asnidev.trailkeeperoffgrid.data.SortList
+import com.asnidev.trailkeeperoffgrid.ui.common.ScrollToSaved
+import com.asnidev.trailkeeperoffgrid.ui.common.SortMenuButton
+import com.asnidev.trailkeeperoffgrid.ui.common.rememberListSort
+import com.asnidev.trailkeeperoffgrid.ui.common.sortedBy
 import com.asnidev.trailkeeperoffgrid.data.local.InspectionEntity
 import com.asnidev.trailkeeperoffgrid.data.local.InspectionFormEntity
 import com.asnidev.trailkeeperoffgrid.data.local.StructureEntity
@@ -88,6 +94,16 @@ fun StructuresTab(
     val message by vm.message.collectAsState()
     val context = LocalContext.current
     val shareScope = rememberCoroutineScope()
+
+    // Hoisted above the add/pick early returns so the scroll to a saved
+    // structure survives them.
+    val (sort, setSort) = rememberListSort(SortList.STRUCTURES)
+    val sortedStructures =
+        remember(structures, sort) {
+            structures.sortedBy(sort, { it.id }, { it.name }, { it.createdAt }, { it.updatedAt })
+        }
+    val listState = rememberLazyListState()
+    ScrollToSaved(listState, sortedStructures, { it.id }, vm.savedStructureId, headerCount = 1)
 
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     var editingStructure by remember { mutableStateOf<StructureEntity?>(null) }
@@ -160,12 +176,16 @@ fun StructuresTab(
         } else {
             LazyColumn(
                 Modifier.fillMaxSize(),
+                state = listState,
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item {
-                    Button(onClick = { addMode = "form" }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Add structure")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = { addMode = "form" }, modifier = Modifier.weight(1f)) {
+                            Text("Add structure")
+                        }
+                        SortMenuButton(sort, setSort)
                     }
                 }
                 if (structures.isEmpty()) {
@@ -177,7 +197,7 @@ fun StructuresTab(
                         )
                     }
                 }
-                items(structures, key = { it.id }) { s ->
+                items(sortedStructures, key = { it.id }) { s ->
                     val n = inspections.count { it.structureId == s.id }
                     // Hold for 1s -> edit/delete; a short tap opens it. Same
                     // shape as the project-card gesture in ProjectListScreen.

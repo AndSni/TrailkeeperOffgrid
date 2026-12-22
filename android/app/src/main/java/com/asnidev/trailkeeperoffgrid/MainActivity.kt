@@ -11,6 +11,7 @@ import androidx.lifecycle.lifecycleScope
 import com.asnidev.trailkeeperoffgrid.data.Identity
 import com.asnidev.trailkeeperoffgrid.data.LocalStore
 import com.asnidev.trailkeeperoffgrid.data.MapDisplayPrefs
+import com.asnidev.trailkeeperoffgrid.data.ListSortPrefs
 import com.asnidev.trailkeeperoffgrid.data.MapScopePrefs
 import com.asnidev.trailkeeperoffgrid.data.Reminders
 import com.asnidev.trailkeeperoffgrid.data.ThemePrefs
@@ -28,6 +29,7 @@ class MainActivity : ComponentActivity() {
         ThemePrefs.init(applicationContext)
         MapScopePrefs.init(applicationContext)
         MapDisplayPrefs.init(applicationContext)
+        ListSortPrefs.init(applicationContext)
         TrailkeeperDb.init(applicationContext)
         LocalStore.init(applicationContext)
         lifecycleScope.launch { runCatching { LocalStore.seedIfEmpty() } }

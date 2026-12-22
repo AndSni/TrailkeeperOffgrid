@@ -31,6 +31,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  *   link (like `trail_reports.projectId`, not a foreign key) recording which
  *   project a trail/structure was created in, used by the map's "This
  *   project" scope. Existing rows get NULL (no way to know retroactively).
+ * - v4 → v5: add `createdAt` / `updatedAt` (`TEXT NOT NULL DEFAULT ''`,
+ *   ISO-8601 UTC) for the list sort: both on projects, trails, structures,
+ *   tracks, segment_work; `createdAt` on tasks; `updatedAt` on trail_reports.
+ *   Existing rows get a backfill (see [BACKFILL_CREATED_V5]).
  */
 @Database(
     entities = [
@@ -50,7 +54,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TrackEntity::class,
         StructureTypeEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class TrailkeeperDb : RoomDatabase() {
@@ -140,7 +144,107 @@ abstract class TrailkeeperDb : RoomDatabase() {
             }
         }
 
-        val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        /** [MIGRATION_4_5]'s DDL - one `ALTER TABLE` per new column, run in
+         * this order by both the migration and `MigrationSqlTest`. The
+         * `DEFAULT ''` is necessary for `NOT NULL` on existing rows; the
+         * entities declare `@ColumnInfo(defaultValue = "")` to match. */
+        const val ADD_PROJECTS_CREATED_AT_V5: String =
+            "ALTER TABLE `projects` ADD COLUMN `createdAt` TEXT NOT NULL DEFAULT ''"
+        const val ADD_PROJECTS_UPDATED_AT_V5: String =
+            "ALTER TABLE `projects` ADD COLUMN `updatedAt` TEXT NOT NULL DEFAULT ''"
+        const val ADD_TRAILS_CREATED_AT_V5: String =
+            "ALTER TABLE `trails` ADD COLUMN `createdAt` TEXT NOT NULL DEFAULT ''"
+        const val ADD_TRAILS_UPDATED_AT_V5: String =
+            "ALTER TABLE `trails` ADD COLUMN `updatedAt` TEXT NOT NULL DEFAULT ''"
+        const val ADD_TASKS_CREATED_AT_V5: String =
+            "ALTER TABLE `tasks` ADD COLUMN `createdAt` TEXT NOT NULL DEFAULT ''"
+        const val ADD_SEGMENT_WORK_CREATED_AT_V5: String =
+            "ALTER TABLE `segment_work` ADD COLUMN `createdAt` TEXT NOT NULL DEFAULT ''"
+        const val ADD_SEGMENT_WORK_UPDATED_AT_V5: String =
+            "ALTER TABLE `segment_work` ADD COLUMN `updatedAt` TEXT NOT NULL DEFAULT ''"
+        const val ADD_STRUCTURES_CREATED_AT_V5: String =
+            "ALTER TABLE `structures` ADD COLUMN `createdAt` TEXT NOT NULL DEFAULT ''"
+        const val ADD_STRUCTURES_UPDATED_AT_V5: String =
+            "ALTER TABLE `structures` ADD COLUMN `updatedAt` TEXT NOT NULL DEFAULT ''"
+        const val ADD_TRAIL_REPORTS_UPDATED_AT_V5: String =
+            "ALTER TABLE `trail_reports` ADD COLUMN `updatedAt` TEXT NOT NULL DEFAULT ''"
+        const val ADD_TRACKS_CREATED_AT_V5: String =
+            "ALTER TABLE `tracks` ADD COLUMN `createdAt` TEXT NOT NULL DEFAULT ''"
+        const val ADD_TRACKS_UPDATED_AT_V5: String =
+            "ALTER TABLE `tracks` ADD COLUMN `updatedAt` TEXT NOT NULL DEFAULT ''"
+
+        val ADD_COLUMNS_V5: List<String> = listOf(
+            ADD_PROJECTS_CREATED_AT_V5, ADD_PROJECTS_UPDATED_AT_V5,
+            ADD_TRAILS_CREATED_AT_V5, ADD_TRAILS_UPDATED_AT_V5,
+            ADD_TASKS_CREATED_AT_V5,
+            ADD_SEGMENT_WORK_CREATED_AT_V5, ADD_SEGMENT_WORK_UPDATED_AT_V5,
+            ADD_STRUCTURES_CREATED_AT_V5, ADD_STRUCTURES_UPDATED_AT_V5,
+            ADD_TRAIL_REPORTS_UPDATED_AT_V5,
+            ADD_TRACKS_CREATED_AT_V5, ADD_TRACKS_UPDATED_AT_V5,
+        )
+
+        /** Backfill of `createdAt`. Each statement has exactly one `?`: the
+         * migration time, `Instant.now().toString()` (the format of
+         * `LocalStore.nowIso()`). `WHERE createdAt = ''` keeps a re-run safe. */
+        const val BACKFILL_PROJECTS_CREATED_V5: String =
+            "UPDATE `projects` SET `createdAt` = ? WHERE `createdAt` = ''"
+        const val BACKFILL_TRAILS_CREATED_V5: String =
+            "UPDATE `trails` SET `createdAt` = ? WHERE `createdAt` = ''"
+        const val BACKFILL_STRUCTURES_CREATED_V5: String =
+            "UPDATE `structures` SET `createdAt` = ? WHERE `createdAt` = ''"
+        const val BACKFILL_TASKS_CREATED_V5: String =
+            "UPDATE `tasks` SET `createdAt` = CASE WHEN `updatedAt` <> '' THEN `updatedAt` ELSE ? END " +
+                "WHERE `createdAt` = ''"
+        const val BACKFILL_SEGMENT_WORK_CREATED_V5: String =
+            "UPDATE `segment_work` SET `createdAt` = COALESCE(NULLIF(`startedAt`, ''), ?) " +
+                "WHERE `createdAt` = ''"
+        const val BACKFILL_TRACKS_CREATED_V5: String =
+            "UPDATE `tracks` SET `createdAt` = COALESCE(NULLIF(`startedAt`, ''), ?) " +
+                "WHERE `createdAt` = ''"
+
+        val BACKFILL_CREATED_V5: List<String> = listOf(
+            BACKFILL_PROJECTS_CREATED_V5, BACKFILL_TRAILS_CREATED_V5,
+            BACKFILL_STRUCTURES_CREATED_V5, BACKFILL_TASKS_CREATED_V5,
+            BACKFILL_SEGMENT_WORK_CREATED_V5, BACKFILL_TRACKS_CREATED_V5,
+        )
+
+        /** Backfill of `updatedAt` (no parameters). Runs after
+         * [BACKFILL_CREATED_V5], because it copies `createdAt`. */
+        const val BACKFILL_PROJECTS_UPDATED_V5: String =
+            "UPDATE `projects` SET `updatedAt` = `createdAt` WHERE `updatedAt` = ''"
+        const val BACKFILL_TRAILS_UPDATED_V5: String =
+            "UPDATE `trails` SET `updatedAt` = `createdAt` WHERE `updatedAt` = ''"
+        const val BACKFILL_STRUCTURES_UPDATED_V5: String =
+            "UPDATE `structures` SET `updatedAt` = `createdAt` WHERE `updatedAt` = ''"
+        const val BACKFILL_TASKS_UPDATED_V5: String =
+            "UPDATE `tasks` SET `updatedAt` = `createdAt` WHERE `updatedAt` = ''"
+        const val BACKFILL_SEGMENT_WORK_UPDATED_V5: String =
+            "UPDATE `segment_work` SET `updatedAt` = `createdAt` WHERE `updatedAt` = ''"
+        const val BACKFILL_TRACKS_UPDATED_V5: String =
+            "UPDATE `tracks` SET `updatedAt` = `createdAt` WHERE `updatedAt` = ''"
+        const val BACKFILL_TRAIL_REPORTS_UPDATED_V5: String =
+            "UPDATE `trail_reports` SET `updatedAt` = COALESCE(`resolvedAt`, `createdAt`) " +
+                "WHERE `updatedAt` = ''"
+
+        val BACKFILL_UPDATED_V5: List<String> = listOf(
+            BACKFILL_PROJECTS_UPDATED_V5, BACKFILL_TRAILS_UPDATED_V5,
+            BACKFILL_STRUCTURES_UPDATED_V5, BACKFILL_TASKS_UPDATED_V5,
+            BACKFILL_SEGMENT_WORK_UPDATED_V5, BACKFILL_TRACKS_UPDATED_V5,
+            BACKFILL_TRAIL_REPORTS_UPDATED_V5,
+        )
+
+        /** Room runs a migration inside one transaction, so a failure rolls
+         * back all of the ALTER TABLE and UPDATE statements together. */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val now = java.time.Instant.now().toString()
+                ADD_COLUMNS_V5.forEach { db.execSQL(it) }
+                BACKFILL_CREATED_V5.forEach { db.execSQL(it, arrayOf<Any>(now)) }
+                BACKFILL_UPDATED_V5.forEach { db.execSQL(it) }
+            }
+        }
+
+        val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 
         /** A brand-new install creates `structure_types` straight from the
          * entity (no migration runs), so it still needs seeding here. */

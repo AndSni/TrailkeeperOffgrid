@@ -62,7 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -103,6 +103,14 @@ import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrackEntity
 import com.asnidev.trailkeeperoffgrid.location.freshLocation
 import com.asnidev.trailkeeperoffgrid.ui.share.launchShare
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.asnidev.trailkeeperoffgrid.data.SortList
+import com.asnidev.trailkeeperoffgrid.ui.common.ScrollToSaved
+import com.asnidev.trailkeeperoffgrid.ui.common.SortMenuButton
+import com.asnidev.trailkeeperoffgrid.ui.common.rememberListSort
+import com.asnidev.trailkeeperoffgrid.ui.common.sortedBy
+import kotlinx.coroutines.flow.Flow
 import com.google.gson.JsonParser
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -128,33 +136,37 @@ fun ProjectDetailScreen(projectId: String, projectName: String, onBack: () -> Un
             key = "structures-$projectId",
             factory = viewModelFactory { initializer { StructuresViewModel(projectId) } },
         )
-    val s by vm.state.collectAsState()
-    val structures by structuresVm.structures.collectAsState()
+    val s by vm.state.collectAsStateWithLifecycle()
+    val structures by structuresVm.structures.collectAsStateWithLifecycle()
     val tracks by
         remember(projectId) {
             com.asnidev.trailkeeperoffgrid.data.local.TrailkeeperDb.db
                 .trackDao()
                 .observeForProject(projectId)
         }
-            .collectAsState(initial = emptyList())
+            .collectAsStateWithLifecycle(initialValue = emptyList())
     val reports by
         remember {
             com.asnidev.trailkeeperoffgrid.data.local.TrailkeeperDb.db
                 .trailReportDao()
                 .observeForOrg(com.asnidev.trailkeeperoffgrid.data.Identity.ORG_ID)
         }
-            .collectAsState(initial = emptyList())
-    val commentCounts by vm.taskCommentCounts.collectAsState()
-    val unreadCommentTasks by vm.unreadCommentTasks.collectAsState()
+            .collectAsStateWithLifecycle(initialValue = emptyList())
+    val commentCounts by vm.taskCommentCounts.collectAsStateWithLifecycle()
+    val unreadCommentTasks by vm.unreadCommentTasks.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
+    // Hoisted: the tabs are a `when` block that drops composable state, and
+    // the scroll to a saved item must survive a tab change.
+    val taskListState = rememberLazyListState()
+    val trailListState = rememberLazyListState()
     var showAllAssets by rememberSaveable { mutableStateOf(false) }
 
     // Trails/structures are org-wide; this frames the map to the project's
     // working area and dims assets outside it (unless "All assets" is on).
     val scopeRadiusM by
         com.asnidev.trailkeeperoffgrid.data.MapScopePrefs.radiusMFlow()
-            .collectAsState(initial = com.asnidev.trailkeeperoffgrid.data.MapScopePrefs.radiusM())
+            .collectAsStateWithLifecycle(initialValue = com.asnidev.trailkeeperoffgrid.data.MapScopePrefs.radiusM())
     val mapScope =
         remember(s.trails, s.tasks, structures, tracks, scopeRadiusM) {
             MapGeo.projectScope(projectId, s.trails, s.tasks, structures, tracks, scopeRadiusM)
@@ -218,9 +230,6 @@ fun ProjectDetailScreen(projectId: String, projectName: String, onBack: () -> Un
                     IconButton(onClick = { scope.launchShare(context) { ShareBundle.exportProject(context, projectId) } }) {
                         Icon(Icons.Default.Share, contentDescription = "Share project")
                     }
-                    IconButton(onClick = vm::refresh, enabled = !s.syncing) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Sync")
-                    }
                 },
             )
         },
@@ -266,7 +275,7 @@ fun ProjectDetailScreen(projectId: String, projectName: String, onBack: () -> Un
                     noteTask != null -> {
                         val rows by
                             remember(noteTask.id) { vm.taskThread(noteTask.id) }
-                                .collectAsState(initial = emptyList())
+                                .collectAsStateWithLifecycle(initialValue = emptyList())
                         TaskNotesScreen(
                             taskTitle = noteTask.title,
                             notes = rows,
@@ -304,6 +313,8 @@ fun ProjectDetailScreen(projectId: String, projectName: String, onBack: () -> Un
                     tab == 0 ->
                         TaskList(
                             s.tasks,
+                            listState = taskListState,
+                            savedTaskIds = vm.savedTaskId,
                             commentCounts = commentCounts,
                             unreadTasks = unreadCommentTasks,
                             onSetStatus = vm::setStatus,
@@ -346,6 +357,8 @@ fun ProjectDetailScreen(projectId: String, projectName: String, onBack: () -> Un
                     tab == 3 ->
                         TrailList(
                             s.trails,
+                            listState = trailListState,
+                            savedTrailIds = vm.savedTrailId,
                             projectId = projectId,
                             hasLocation = hasLocation,
                             onSaveWalkedTrail = { name -> vm.saveWalkedTrail(name, s.project?.activity ?: "mtb") },
@@ -756,19 +769,37 @@ private fun TaskList(
     unreadTasks: Set<String>,
     onSetStatus: (String, String) -> Unit,
     onOpen: (TaskEntity) -> Unit,
+    listState: LazyListState,
+    savedTaskIds: Flow<String>,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val (sort, setSort) = rememberListSort(SortList.TASKS)
+    val sortedTasks =
+        remember(tasks, sort) {
+            tasks.sortedBy(sort, { it.id }, { it.title }, { it.createdAt }, { it.updatedAt })
+        }
+    ScrollToSaved(listState, sortedTasks, { it.id }, savedTaskIds)
     if (tasks.isEmpty()) {
         EmptyHint("No tasks in this project yet. Tap + to add one.")
         return
     }
+    Column(Modifier.fillMaxSize()) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Tasks (${tasks.size})",
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.weight(1f),
+        )
+        SortMenuButton(sort, setSort)
+    }
     LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        Modifier.fillMaxWidth().weight(1f),
+        state = listState,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items(tasks, key = { it.id }) { t ->
+        items(sortedTasks, key = { it.id }) { t ->
             val photos = jsonArraySize(t.photosJson)
             val comments = commentCounts[t.id] ?: 0
             val unread = t.id in unreadTasks
@@ -858,6 +889,7 @@ private fun TaskList(
             }
         }
     }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -869,9 +901,18 @@ private fun TrailList(
     onSaveWalkedTrail: (String) -> Unit,
     onOpen: (TrailEntity) -> Unit,
     onDelete: (TrailEntity) -> Unit,
+    listState: LazyListState,
+    savedTrailIds: Flow<String>,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val (sort, setSort) = rememberListSort(SortList.TRAILS)
+    val sortedTrails =
+        remember(trails, sort) {
+            trails.sortedBy(sort, { it.id }, { it.name }, { it.createdAt }, { it.updatedAt })
+        }
+    // 3 fixed items come first: the walk card, the GPX button, the sort row.
+    ScrollToSaved(listState, sortedTrails, { it.id }, savedTrailIds, headerCount = 3)
     var pendingDelete by remember { mutableStateOf<TrailEntity?>(null) }
     val gpxImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -886,6 +927,7 @@ private fun TrailList(
 
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = listState,
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -900,6 +942,16 @@ private fun TrailList(
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Import GPX (trails only)") }
         }
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Trails (${trails.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                SortMenuButton(sort, setSort)
+            }
+        }
         if (trails.isEmpty()) {
             item {
                 Text(
@@ -909,7 +961,7 @@ private fun TrailList(
                 )
             }
         }
-        items(trails, key = { it.id }) { tr ->
+        items(sortedTrails, key = { it.id }) { tr ->
             // Hold for 1s -> delete confirm; a short tap opens it. Same shape
             // as the project-card gesture in ProjectListScreen.
             Card(
@@ -966,7 +1018,7 @@ private fun TrailList(
 @Composable
 private fun WalkTrailCard(projectId: String, hasLocation: Boolean, onSave: (String) -> Unit) {
     val context = LocalContext.current
-    val rec by com.asnidev.trailkeeperoffgrid.record.TrackRecorder.state.collectAsState()
+    val rec by com.asnidev.trailkeeperoffgrid.record.TrackRecorder.state.collectAsStateWithLifecycle()
     var name by remember { mutableStateOf("") }
     val phase = rec.phase
 

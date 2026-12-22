@@ -1,5 +1,6 @@
 package com.asnidev.trailkeeperoffgrid.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -22,6 +23,10 @@ data class ProjectEntity(
     val description: String,
     val activity: String,
     val status: String,
+    // DB v5: ISO-8601 UTC, set by LocalStore. DEFAULT '' matches the
+    // MIGRATION_4_5 ALTER TABLE, so Room's schema check passes.
+    @ColumnInfo(defaultValue = "") val createdAt: String = "",
+    @ColumnInfo(defaultValue = "") val updatedAt: String = "",
 )
 
 @Entity(tableName = "trails")
@@ -41,6 +46,10 @@ data class TrailEntity(
     val source: String,
     val lengthM: Double,
     val geometryJson: String?,
+    // DB v5: ISO-8601 UTC, set by LocalStore. DEFAULT '' matches the
+    // MIGRATION_4_5 ALTER TABLE, so Room's schema check passes.
+    @ColumnInfo(defaultValue = "") val createdAt: String = "",
+    @ColumnInfo(defaultValue = "") val updatedAt: String = "",
 )
 
 @Entity(tableName = "tasks")
@@ -62,6 +71,8 @@ data class TaskEntity(
     // offline edit is pushed, so the server can detect a stale write. Empty
     // for a row that only exists locally (not yet pushed).
     val updatedAt: String,
+    // DB v5 (see ProjectEntity.createdAt).
+    @ColumnInfo(defaultValue = "") val createdAt: String = "",
 )
 
 @Entity(tableName = "work_logs")
@@ -146,6 +157,10 @@ data class SegmentWorkEntity(
     val personHours: Double,
     val rateMinPerUnit: Double?,
     val vsExpectedMinPerUnit: Double?,
+    // DB v5: ISO-8601 UTC, set by LocalStore. DEFAULT '' matches the
+    // MIGRATION_4_5 ALTER TABLE, so Room's schema check passes.
+    @ColumnInfo(defaultValue = "") val createdAt: String = "",
+    @ColumnInfo(defaultValue = "") val updatedAt: String = "",
 )
 
 /** Built asset on the network (culvert, bridge, sign, ...). Org-wide like a
@@ -167,6 +182,10 @@ data class StructureEntity(
     val installedOn: String?,
     val inspectionIntervalDays: Int?,
     val notes: String,
+    // DB v5: ISO-8601 UTC, set by LocalStore. DEFAULT '' matches the
+    // MIGRATION_4_5 ALTER TABLE, so Room's schema check passes.
+    @ColumnInfo(defaultValue = "") val createdAt: String = "",
+    @ColumnInfo(defaultValue = "") val updatedAt: String = "",
 )
 
 /**
@@ -234,6 +253,8 @@ data class TrailReportEntity(
     val reportedById: String?,
     val createdAt: String,
     val resolvedAt: String?,         // set when the condition is cleared
+    // DB v5 (see ProjectEntity.createdAt).
+    @ColumnInfo(defaultValue = "") val updatedAt: String = "",
 )
 
 /** A recorded or imported GPX route. Geometry kept as raw GeoJSON for the
@@ -252,4 +273,8 @@ data class TrackEntity(
     val pointCount: Int,
     val geometryJson: String?,
     val recordedById: String?,
+    // DB v5: ISO-8601 UTC, set by LocalStore. DEFAULT '' matches the
+    // MIGRATION_4_5 ALTER TABLE, so Room's schema check passes.
+    @ColumnInfo(defaultValue = "") val createdAt: String = "",
+    @ColumnInfo(defaultValue = "") val updatedAt: String = "",
 )

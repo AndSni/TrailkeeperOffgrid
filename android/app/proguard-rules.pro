@@ -1,3 +1,6 @@
+# Keep class and member names readable (reproducible builds, stable traces).
+-dontobfuscate
+
 # Gson serializes every Room entity (data/local/Entities.kt) and the
 # model/ DTOs via reflection - for backup export/import (Backup.kt) and
 # device-to-device sharing (ShareBundle.kt). R8 renaming/stripping a

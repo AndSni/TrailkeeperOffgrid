@@ -590,11 +590,40 @@ private fun AboutCard() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        OutlinedButton(
-            onClick = {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://ko-fi.com/andrissni"))
-                context.startActivity(intent)
-            },
-        ) { Text("Support on Ko-fi") }
+        OutlinedButton(onClick = { openUrl(context, KOFI_URL) }) { Text("Support on Ko-fi") }
+
+        // The "Appropriate Legal Notices" of GPL-3.0 section 0, with the
+        // attribution that NOTICE (section 7(b) additional terms) requires
+        // every fork to keep.
+        Text(
+            "License",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Text(
+            "Copyright © 2026 AndSni. Free software under the GNU GPL version 3 " +
+                "only, with additional attribution terms (see NOTICE in the source " +
+                "code). There is no warranty.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { openUrl(context, SOURCE_URL) }) { Text("Source code") }
+            TextButton(onClick = { openUrl(context, ISSUES_URL) }) { Text("Feedback") }
+        }
+    }
+}
+
+private const val KOFI_URL = "https://ko-fi.com/asnidev"
+private const val SOURCE_URL = "https://github.com/AndSni/TrailkeeperOffgrid"
+private const val ISSUES_URL = "https://github.com/AndSni/TrailkeeperOffgrid/issues"
+
+/** Opens [url] in a browser. Shows a short message when the phone has no
+ * app that can open a link (no crash). */
+private fun openUrl(context: android.content.Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (_: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(context, url, android.widget.Toast.LENGTH_LONG).show()
     }
 }

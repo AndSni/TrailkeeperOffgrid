@@ -62,6 +62,7 @@ object LocalStore {
 
     suspend fun createProject(name: String, activity: String): String {
         val id = newId()
+        val now = nowIso()
         db.projectDao().upsert(
             ProjectEntity(
                 id = id,
@@ -70,6 +71,8 @@ object LocalStore {
                 description = "",
                 activity = activity.ifBlank { "mtb" },
                 status = "active",
+                createdAt = now,
+                updatedAt = now,
             )
         )
         return id
@@ -77,7 +80,7 @@ object LocalStore {
 
     suspend fun renameProject(id: String, name: String) {
         val p = db.projectDao().getById(id) ?: return
-        db.projectDao().upsert(p.copy(name = name.trim().ifBlank { p.name }))
+        db.projectDao().upsert(p.copy(name = name.trim().ifBlank { p.name }, updatedAt = nowIso()))
     }
 
     /** Rename and/or change the activity (long-press a project card → Edit). */
@@ -87,6 +90,7 @@ object LocalStore {
             p.copy(
                 name = name.trim().ifBlank { p.name },
                 activity = activity.trim().ifBlank { p.activity },
+                updatedAt = nowIso(),
             )
         )
     }
@@ -102,7 +106,7 @@ object LocalStore {
             db.projectMemberDao().deleteForProject(id)
             // Trail reports are the monitoring layer, org-wide like trails
             // and structures - detach rather than delete, same reasoning.
-            db.trailReportDao().clearProjectId(id)
+            db.trailReportDao().clearProjectId(id, nowIso())
             db.projectDao().deleteById(id)
         }
     }
@@ -122,6 +126,7 @@ object LocalStore {
             if (lat != null && lon != null)
                 Geo.nearestTrailId(lat, lon, db.trailDao().listForOrg(Identity.ORG_ID))
             else null
+        val now = nowIso()
         db.taskDao().upsert(
             TaskEntity(
                 id = id,
@@ -137,7 +142,8 @@ object LocalStore {
                 estimateMin = null,
                 assigneeIdsJson = "[]",
                 photosJson = "[]",
-                updatedAt = nowIso(),
+                updatedAt = now,
+                createdAt = now,
             )
         )
         return id
@@ -311,6 +317,7 @@ object LocalStore {
     ): String {
         require(points.size >= 2) { "A trail needs at least two points" }
         val id = newId()
+        val now = nowIso()
         db.trailDao().upsert(
             TrailEntity(
                 id = id,
@@ -323,6 +330,8 @@ object LocalStore {
                 source = source,
                 lengthM = Geo.lineLengthM(points),
                 geometryJson = Geo.lineStringJson(points),
+                createdAt = now,
+                updatedAt = now,
             )
         )
         return id
@@ -336,7 +345,7 @@ object LocalStore {
      * rule A). [projectId] null detaches it back to unassigned. */
     suspend fun setTrailProject(id: String, projectId: String?) {
         val t = db.trailDao().getById(id) ?: return
-        db.trailDao().upsert(t.copy(projectId = projectId))
+        db.trailDao().upsert(t.copy(projectId = projectId, updatedAt = nowIso()))
     }
 
     // ---- structures (org-wide) -------------------------------------
@@ -348,6 +357,7 @@ object LocalStore {
             if (req.lat != null && req.lon != null)
                 Geo.nearestTrailId(req.lat, req.lon, db.trailDao().listForOrg(Identity.ORG_ID))
             else null
+        val now = nowIso()
         db.structureDao().upsert(
             StructureEntity(
                 id = id,
@@ -363,6 +373,8 @@ object LocalStore {
                 installedOn = null,
                 inspectionIntervalDays = null,
                 notes = req.notes,
+                createdAt = now,
+                updatedAt = now,
             )
         )
         return id
@@ -372,7 +384,7 @@ object LocalStore {
      * as [setTrailProject], for the same reason. */
     suspend fun setStructureProject(id: String, projectId: String?) {
         val s = db.structureDao().getById(id) ?: return
-        db.structureDao().upsert(s.copy(projectId = projectId))
+        db.structureDao().upsert(s.copy(projectId = projectId, updatedAt = nowIso()))
     }
 
     suspend fun updateStructure(id: String, req: StructurePatchRequest) {
@@ -393,6 +405,7 @@ object LocalStore {
                 notes = req.notes ?: s.notes,
                 geometryJson = movedGeom,
                 nearestTrailId = movedNearest,
+                updatedAt = nowIso(),
             )
         )
     }
@@ -422,7 +435,7 @@ object LocalStore {
         require(db.structureTypeDao().getByKey(newKey) == null) { "\"$label\" already exists" }
         val row = db.structureTypeDao().getByKey(oldKey) ?: return
         db.withTransaction {
-            db.structureDao().renameType(oldKey, newKey)
+            db.structureDao().renameType(oldKey, newKey, nowIso())
             db.structureTypeDao().deleteByKey(oldKey)
             db.structureTypeDao().upsert(
                 StructureTypeEntity(newKey, row.sortOrder)
@@ -435,7 +448,7 @@ object LocalStore {
     suspend fun deleteStructureType(key: String) {
         require(key != "other") { "\"Other\" can't be deleted" }
         db.withTransaction {
-            db.structureDao().renameType(key, "other")
+            db.structureDao().renameType(key, "other", nowIso())
             db.structureTypeDao().deleteByKey(key)
         }
     }
@@ -457,6 +470,7 @@ object LocalStore {
             if (lat != null && lon != null)
                 Geo.nearestTrailId(lat, lon, db.trailDao().listForOrg(Identity.ORG_ID))
             else null
+        val now = nowIso()
         db.trailReportDao().upsert(
             com.asnidev.trailkeeperoffgrid.data.local.TrailReportEntity(
                 id = id,
@@ -470,8 +484,9 @@ object LocalStore {
                 nearestTrailId = nearest,
                 photosJson = "[]",
                 reportedById = Identity.USER_ID,
-                createdAt = nowIso(),
+                createdAt = now,
                 resolvedAt = null,
+                updatedAt = now,
             )
         )
         return id
@@ -479,7 +494,8 @@ object LocalStore {
 
     suspend fun setReportResolved(id: String, resolved: Boolean) {
         val r = db.trailReportDao().getById(id) ?: return
-        db.trailReportDao().upsert(r.copy(resolvedAt = if (resolved) nowIso() else null))
+        val now = nowIso()
+        db.trailReportDao().upsert(r.copy(resolvedAt = if (resolved) now else null, updatedAt = now))
     }
 
     suspend fun deleteTrailReport(id: String) {
@@ -507,7 +523,7 @@ object LocalStore {
                 addProperty("url", dest.absolutePath)
             }
             arr.add(obj)
-            db.trailReportDao().upsert(r.copy(photosJson = arr.toString()))
+            db.trailReportDao().upsert(r.copy(photosJson = arr.toString(), updatedAt = nowIso()))
         }
 
     suspend fun deleteReportPhoto(reportId: String, photoId: String): Unit =
@@ -523,7 +539,7 @@ object LocalStore {
                     kept.add(o)
                 }
             }
-            db.trailReportDao().upsert(r.copy(photosJson = kept.toString()))
+            db.trailReportDao().upsert(r.copy(photosJson = kept.toString(), updatedAt = nowIso()))
         }
 
     private fun deleteReportPhotoFiles(reportId: String) {
@@ -579,7 +595,7 @@ object LocalStore {
         req.condition?.let { cond ->
             db.structureDao().getById(req.structureId)?.let { s ->
                 if (cond.isNotBlank() && cond != s.status) {
-                    db.structureDao().upsert(s.copy(status = cond))
+                    db.structureDao().upsert(s.copy(status = cond, updatedAt = nowIso()))
                 }
             }
         }
@@ -616,6 +632,7 @@ object LocalStore {
         val rate = if (quantity > 0) req.activeSeconds / 60.0 / quantity else null
         val vsExpected = if (rate != null && jt?.expectedRate != null) rate - jt.expectedRate else null
 
+        val now = nowIso()
         db.segmentWorkDao().upsert(
             SegmentWorkEntity(
                 id = id,
@@ -635,6 +652,8 @@ object LocalStore {
                 personHours = personHours,
                 rateMinPerUnit = rate,
                 vsExpectedMinPerUnit = vsExpected,
+                createdAt = now,
+                updatedAt = now,
             )
         )
         return id
@@ -722,6 +741,7 @@ object LocalStore {
         val pts = req.points.map { it.lat to it.lon }
         val lengthM = Geo.lineLengthM(pts)
         val geometry = if (pts.size >= 2) Geo.lineStringJson(pts) else null
+        val now = nowIso()
         val entity = TrackEntity(
             id = id,
             projectId = req.projectId,
@@ -735,6 +755,8 @@ object LocalStore {
             pointCount = pts.size,
             geometryJson = geometry,
             recordedById = Identity.USER_ID,
+            createdAt = now,
+            updatedAt = now,
         )
         db.trackDao().upsert(entity)
         // The full point list (with elevation + time) is kept on disk so the
@@ -759,6 +781,8 @@ object LocalStore {
             pointCount = entity.pointCount,
             geometry = geometry?.let { JsonParser.parseString(it) },
             recordedById = entity.recordedById,
+            createdAt = entity.createdAt,
+            updatedAt = entity.updatedAt,
         )
     }
 

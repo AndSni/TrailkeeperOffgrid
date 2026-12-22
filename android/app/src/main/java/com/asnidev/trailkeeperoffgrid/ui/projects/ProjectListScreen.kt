@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -46,6 +47,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.asnidev.trailkeeperoffgrid.data.NotificationRepository
+import com.asnidev.trailkeeperoffgrid.data.SortList
+import com.asnidev.trailkeeperoffgrid.ui.common.ScrollToSaved
+import com.asnidev.trailkeeperoffgrid.ui.common.SortMenuButton
+import com.asnidev.trailkeeperoffgrid.ui.common.rememberListSort
+import com.asnidev.trailkeeperoffgrid.ui.common.sortedBy
 import com.asnidev.trailkeeperoffgrid.data.local.ProjectEntity
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -64,11 +70,20 @@ fun ProjectListScreen(
 
     LaunchedEffect(Unit) { runCatching { NotificationRepository.refresh() } }
 
+    val (sort, setSort) = rememberListSort(SortList.PROJECTS)
+    val sortedProjects =
+        remember(s.projects, sort) {
+            s.projects.sortedBy(sort, { it.id }, { it.name }, { it.createdAt }, { it.updatedAt })
+        }
+    val listState = rememberLazyListState()
+    ScrollToSaved(listState, sortedProjects, { it.id }, vm.savedProjectId)
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Projects") },
                 actions = {
+                    SortMenuButton(sort, setSort)
                     IconButton(onClick = onOpenNotifications) {
                         BadgedBox(badge = { if (unread > 0) Badge { Text("$unread") } }) {
                             Icon(Icons.Default.Notifications, contentDescription = "Notifications")
@@ -106,10 +121,11 @@ fun ProjectListScreen(
                 else ->
                     LazyColumn(
                         Modifier.fillMaxSize(),
+                        state = listState,
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(s.projects, key = { it.id }) { p ->
+                        items(sortedProjects, key = { it.id }) { p ->
                             // Hold for 1s -> edit/delete; a short tap opens it.
                             // Same shape as the photo-delete gesture in
                             // ui/projects/TaskPhotos.kt.

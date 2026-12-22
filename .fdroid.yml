@@ -6,6 +6,7 @@ SourceCode: https://github.com/AndSni/TrailkeeperOffgrid
 IssueTracker: https://github.com/AndSni/TrailkeeperOffgrid/issues
 Changelog: 
   https://github.com/AndSni/TrailkeeperOffgrid/blob/HEAD/metadata/en-US/changelogs/%c.txt
+Donate: https://ko-fi.com/asnidev
 
 RepoType: git
 Repo: https://github.com/AndSni/TrailkeeperOffgrid.git
@@ -37,6 +38,6 @@ Builds:
 AllowedAPKSigningKeys: a931a9954c4cf37bef40b272fee9dadfd233d57accb0e82286c2dac7705ab79d
 
 AutoUpdateMode: Version
-UpdateCheckMode: Tags
+UpdateCheckMode: Tags ^v[0-9.]+$
 CurrentVersion: 0.3.11
 CurrentVersionCode: 19

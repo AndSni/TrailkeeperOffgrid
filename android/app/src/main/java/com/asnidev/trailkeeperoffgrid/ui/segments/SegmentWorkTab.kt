@@ -41,7 +41,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
+import com.asnidev.trailkeeperoffgrid.data.SortList
 import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
+import com.asnidev.trailkeeperoffgrid.ui.common.SortMenuButton
+import com.asnidev.trailkeeperoffgrid.ui.common.rememberListSort
+import com.asnidev.trailkeeperoffgrid.ui.common.sortedBy
 import com.asnidev.trailkeeperoffgrid.model.RollupGroupDto
 
 private val GROUP_BYS = listOf("job_type" to "Job type", "trail" to "Trail", "member" to "Member", "week" to "Week")
@@ -50,7 +54,12 @@ private val GROUP_BYS = listOf("job_type" to "Job type", "trail" to "Trail", "me
 fun SegmentWorkTab(vm: SegmentWorkViewModel, trails: List<TrailEntity>, hasLocation: Boolean) {
     val jobTypes by vm.jobTypes.collectAsState()
     val timer by vm.timer.collectAsState()
-    val records by vm.records.collectAsState()
+    val allRecords by vm.records.collectAsState()
+    val (recordSort, setRecordSort) = rememberListSort(SortList.SEGMENTS)
+    val records =
+        remember(allRecords, recordSort) {
+            allRecords.sortedBy(recordSort, { it.id }, { it.jobLabel }, { it.createdAt }, { it.updatedAt })
+        }
     val rollup by vm.rollup.collectAsState()
     val groupBy by vm.rollupGroupBy.collectAsState()
     val saving by vm.saving.collectAsState()
@@ -112,10 +121,14 @@ fun SegmentWorkTab(vm: SegmentWorkViewModel, trails: List<TrailEntity>, hasLocat
             item { InsightsSection(rollup?.groups ?: emptyList(), groupBy, onGroupBy = vm::loadRollup) }
             if (records.isNotEmpty()) {
                 item {
-                    Text(
-                        "Recorded work (${records.size})",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Recorded work (${records.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SortMenuButton(recordSort, setRecordSort)
+                    }
                 }
                 items(records, key = { it.id }) { RecordCard(it) }
             }

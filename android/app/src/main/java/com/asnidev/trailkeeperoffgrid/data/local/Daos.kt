@@ -137,8 +137,11 @@ interface StructureDao {
 
     @Query("DELETE FROM structures WHERE id = :id") suspend fun deleteById(id: String)
 
-    @Query("UPDATE structures SET structureType = :newType WHERE structureType = :oldType")
-    suspend fun renameType(oldType: String, newType: String)
+    @Query(
+        "UPDATE structures SET structureType = :newType, updatedAt = :updatedAt " +
+            "WHERE structureType = :oldType"
+    )
+    suspend fun renameType(oldType: String, newType: String, updatedAt: String)
 }
 
 @Dao
@@ -203,8 +206,8 @@ interface TrailReportDao {
 
     @Query("DELETE FROM trail_reports WHERE id = :id") suspend fun deleteById(id: String)
 
-    @Query("UPDATE trail_reports SET projectId = NULL WHERE projectId = :projectId")
-    suspend fun clearProjectId(projectId: String)
+    @Query("UPDATE trail_reports SET projectId = NULL, updatedAt = :updatedAt WHERE projectId = :projectId")
+    suspend fun clearProjectId(projectId: String, updatedAt: String)
 }
 
 @Dao

@@ -14,7 +14,16 @@ and rationale: [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md).
 
 ## License
 
-GPL-3.0 — see [`LICENSE`](LICENSE).
+GPL-3.0-only — see [`LICENSE`](LICENSE) — with additional terms under GPL
+section 7 — see [`NOTICE`](NOTICE). From v0.3.12, a fork or modified version
+must:
+
+- keep the notice "Based on Trailkeeper Offgrid by AndSni", with visible links
+  to this repository and to its
+  [issue tracker](https://github.com/AndSni/TrailkeeperOffgrid/issues) for
+  feedback, in its About/License screen and in its README or store listing;
+- say clearly that it is a modified version, not the original app;
+- use a different name and icon.
 
 ## Install
 
@@ -107,7 +116,7 @@ already use on Play; the internal code package stays
   countries", with the one non-country quick region folded into that
   browse screen.
 - **Settings → About** gained a short note from the developer and a
-  Ko-fi support link.
+  Ko-fi support link (https://ko-fi.com/asnidev).
 
 **v0.3.6** — GPX, photos, and theming pass:
 

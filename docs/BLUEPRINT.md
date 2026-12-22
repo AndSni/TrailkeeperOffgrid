@@ -1,6 +1,6 @@
 # Trailkeeper Offgrid — Development Plan
 
-Draft v1 · 2026-09-10 · derived from **Trailkeeper** (`/home/asni/Trailkeeper`,
+Draft v1 · 2026-09-10 · derived from **Trailkeeper** (`/home/asni/projects/Trailkeeper`,
 `git@github.com:AndSni/Trailkeeper.git`).
 
 A single-user, fully offline Android app for monitoring and maintaining trails
@@ -11,7 +11,7 @@ pre-downloaded to phone storage. The only bridge to the outside world is
 file export/import (GPX, GeoJSON, CSV, a backup zip).
 
 Repo: `git@github.com:AndSni/TrailkeeperOffgrid.git` · local
-`/home/asni/TrailkeeperOffgrid`.
+`/home/asni/projects/TrailkeeperOffgrid`.
 
 ---
 
@@ -89,8 +89,8 @@ from a *sync cache* into the *source of truth*. Roughly:
 ### 2.1 New repo, fresh history
 
 ```
-git init /home/asni/TrailkeeperOffgrid
-# copy android/ and docs/ from /home/asni/Trailkeeper, then strip (P0)
+git init /home/asni/projects/TrailkeeperOffgrid
+# copy android/ and docs/ from /home/asni/projects/Trailkeeper, then strip (P0)
 git remote add origin git@github.com:AndSni/TrailkeeperOffgrid.git
 ```
 
@@ -487,8 +487,8 @@ generic GPS app in the field.
 
 ## 11. First concrete steps (P0 checklist)
 
-1. `git init /home/asni/TrailkeeperOffgrid`; copy `android/` and `docs/` from
-   `/home/asni/Trailkeeper`; drop `backend/`, `console/`, `deploy/`,
+1. `git init /home/asni/projects/TrailkeeperOffgrid`; copy `android/` and `docs/` from
+   `/home/asni/projects/Trailkeeper`; drop `backend/`, `console/`, `deploy/`,
    `scripts/`, `.github/workflows/backend.yml`, `.github/workflows/console.yml`.
 2. Package refactor `com.asnidev.trailkeeper` → `com.asnidev.trailkeeperoffgrid`;
    `applicationId`, `namespace`, manifest, `settings.gradle.kts`

@@ -45,6 +45,8 @@ data class SegmentRecordRow(
     val rateMinPerUnit: Double?,
     val vsExpectedMinPerUnit: Double?,
     val startedAt: String,
+    val createdAt: String = "",
+    val updatedAt: String = "",
 )
 
 /**
@@ -79,6 +81,8 @@ class SegmentWorkViewModel(private val projectId: String) : ViewModel() {
                     rateMinPerUnit = r.rateMinPerUnit,
                     vsExpectedMinPerUnit = r.vsExpectedMinPerUnit,
                     startedAt = r.startedAt,
+                    createdAt = r.createdAt,
+                    updatedAt = r.updatedAt,
                 )
             }
         }

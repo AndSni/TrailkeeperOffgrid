@@ -13,9 +13,12 @@ import com.asnidev.trailkeeperoffgrid.data.local.MessageEntity
 import com.asnidev.trailkeeperoffgrid.data.local.ProjectMemberEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailkeeperDb
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -43,15 +46,24 @@ data class MessageRow(
 
 /**
  * Everything the project screen shows comes straight from Room, which is the
- * source of truth. There is nothing to "sync"; [refresh] only exists so the
- * ported UI's pull-to-refresh affordance has a handler, and [SyncStatus]
- * survives purely to surface a photo-write error.
+ * source of truth. There is nothing to "sync"; [SyncStatus] survives purely
+ * to surface a write error.
  */
 class ProjectDetailViewModel(private val projectId: String) : ViewModel() {
     private val db = TrailkeeperDb.db
     private val orgId = Identity.currentOrgId()
     private val myId = Identity.currentUserId()
     private val sync = MutableStateFlow(SyncStatus())
+
+    private val _savedTaskId = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /** Id of the task just created or edited (the task list scrolls to it). */
+    val savedTaskId: SharedFlow<String> = _savedTaskId.asSharedFlow()
+
+    private val _savedTrailId = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /** Id of the trail just saved from the walk card (the trail list scrolls to it). */
+    val savedTrailId: SharedFlow<String> = _savedTrailId.asSharedFlow()
 
     private fun toRows(messages: List<MessageEntity>, members: List<ProjectMemberEntity>): List<MessageRow> {
         val names = members.associate { it.userId to it.name }
@@ -166,15 +178,11 @@ class ProjectDetailViewModel(private val projectId: String) : ViewModel() {
         }
     }
 
-    /** No server to reconcile with; the Room flows already push every change. */
-    fun refresh() {
-        sync.update { it.copy(syncing = false, error = null) }
-    }
-
     fun addTask(title: String, priority: String, lat: Double? = null, lon: Double? = null) {
         if (title.isBlank()) return
         viewModelScope.launch {
             runCatching { LocalStore.createTask(projectId, title.trim(), priority, lat, lon) }
+                .onSuccess { _savedTaskId.tryEmit(it) }
                 .onFailure { e -> sync.update { it.copy(error = e.message ?: "Couldn't add the task") } }
         }
     }
@@ -189,6 +197,7 @@ class ProjectDetailViewModel(private val projectId: String) : ViewModel() {
             runCatching {
                 LocalStore.editTask(taskId, title.trim(), description.trim(), priority)
             }
+                .onSuccess { _savedTaskId.tryEmit(taskId) }
                 .onFailure { e -> sync.update { it.copy(error = e.message ?: "Couldn't edit the task") } }
         }
     }
@@ -225,7 +234,10 @@ class ProjectDetailViewModel(private val projectId: String) : ViewModel() {
         }
         viewModelScope.launch {
             runCatching { LocalStore.createTrail(name, activity, pts, projectId = projectId) }
-                .onSuccess { TrackRecorder.reset() }
+                .onSuccess {
+                    TrackRecorder.reset()
+                    _savedTrailId.tryEmit(it)
+                }
                 .onFailure { e -> sync.update { it.copy(error = e.message ?: "Couldn't save the trail") } }
         }
     }

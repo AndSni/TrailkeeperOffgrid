@@ -1,5 +1,7 @@
 package com.asnidev.trailkeeperoffgrid.data.local
 
+import com.google.gson.JsonParser
+import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
 import org.junit.Assert.assertEquals
@@ -232,6 +234,179 @@ class MigrationSqlTest {
                 assertTrue("the pre-migration structure row must survive", rs.next())
                 assertEquals("Culvert 1", rs.getString(1))
                 assertEquals(null, rs.getString(2))
+            }
+        }
+    }
+
+    // ---- v4 -> v5 ------------------------------------------------------
+
+    private val migrationNow = "2026-12-22T10:00:00.123456Z"
+
+    private fun freshV4Connection(): Connection {
+        val conn = freshV3Connection()
+        applyMigration3To4(conn)
+        return conn
+    }
+
+    /** Runs the exact strings [TrailkeeperDb.MIGRATION_4_5] runs, in its order. */
+    private fun applyMigration4To5(conn: Connection) {
+        conn.createStatement().use { st -> TrailkeeperDb.ADD_COLUMNS_V5.forEach { st.execute(it) } }
+        TrailkeeperDb.BACKFILL_CREATED_V5.forEach { sql ->
+            conn.prepareStatement(sql).use { ps ->
+                ps.setString(1, migrationNow)
+                ps.executeUpdate()
+            }
+        }
+        conn.createStatement().use { st -> TrailkeeperDb.BACKFILL_UPDATED_V5.forEach { st.execute(it) } }
+    }
+
+    private data class SchemaCol(val name: String, val affinity: String, val notNull: Boolean, val dflt: String?)
+
+    /** Every table of `5.json` -> its columns (name, affinity, NOT NULL, DEFAULT). */
+    private fun v5SchemaFromJson(): Map<String, Set<SchemaCol>> {
+        val f = File("schemas/com.asnidev.trailkeeperoffgrid.data.local.TrailkeeperDb/5.json")
+        assertTrue("5.json must exist at ${f.absolutePath}", f.isFile)
+        val db = JsonParser.parseString(f.readText()).asJsonObject.getAsJsonObject("database")
+        assertEquals(5, db.get("version").asInt)
+        return db.getAsJsonArray("entities").associate { e ->
+            val o = e.asJsonObject
+            o.get("tableName").asString to o.getAsJsonArray("fields").map { fe ->
+                val c = fe.asJsonObject
+                SchemaCol(
+                    name = c.get("columnName").asString,
+                    affinity = c.get("affinity").asString,
+                    notNull = c.get("notNull").asBoolean,
+                    dflt = c.get("defaultValue")?.asString,
+                )
+            }.toSet()
+        }
+    }
+
+    private fun schemaColumns(conn: Connection, table: String): Set<SchemaCol> {
+        val out = mutableSetOf<SchemaCol>()
+        conn.createStatement().use { st ->
+            val rs = st.executeQuery("PRAGMA table_info($table)")
+            while (rs.next()) {
+                out.add(
+                    SchemaCol(
+                        name = rs.getString("name"),
+                        affinity = rs.getString("type"),
+                        notNull = rs.getInt("notnull") == 1,
+                        dflt = rs.getString("dflt_value"),
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    @Test
+    fun migrate4To5_matchesTheExported5JsonSchema_forEveryTable() {
+        val expected = v5SchemaFromJson()
+        freshV4Connection().use { conn ->
+            applyMigration4To5(conn)
+
+            assertEquals(expected.keys, tableNames(conn))
+            for ((table, cols) in expected) {
+                assertEquals("columns of $table", cols, schemaColumns(conn, table))
+            }
+        }
+    }
+
+    @Test
+    fun migrate4To5_backfillsCreatedAtAndUpdatedAt() {
+        freshV4Connection().use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    "INSERT INTO projects (id, organisationId, name, description, activity, status) " +
+                        "VALUES ('p1', 'local', 'Blue', '', 'mtb', 'active')"
+                )
+                st.execute(
+                    "INSERT INTO trails (id, organisationId, name, activity, difficulty, status, " +
+                        "source, lengthM, geometryJson, projectId) VALUES ('tr1', 'local', 'T', 'mtb', " +
+                        "'', 'open', 'walked', 1.0, NULL, 'p1')"
+                )
+                st.execute(
+                    "INSERT INTO structures (id, organisationId, name, structureType, status, " +
+                        "geometryJson, nearestTrailId, material, color, installedOn, " +
+                        "inspectionIntervalDays, notes, projectId) VALUES ('s1', 'local', 'C', " +
+                        "'culvert', 'good', NULL, NULL, '', '', NULL, NULL, '', NULL)"
+                )
+                val task = "INSERT INTO tasks (id, projectId, organisationId, title, description, " +
+                    "taskType, priority, status, geometryJson, nearestTrailId, estimateMin, " +
+                    "assigneeIdsJson, photosJson, updatedAt) VALUES "
+                st.execute(task + "('t1', 'p1', 'local', 'A', '', '', 'low', 'open', NULL, NULL, NULL, '[]', '[]', '2026-01-02T00:00:00Z')")
+                st.execute(task + "('t2', 'p1', 'local', 'B', '', '', 'low', 'open', NULL, NULL, NULL, '[]', '[]', '')")
+                st.execute(
+                    "INSERT INTO segment_work (id, projectId, jobTypeId, trailId, quantity, unit, " +
+                        "quantitySource, startedAt, endedAt, activeSeconds, crewSize, equipmentJson, " +
+                        "notes, createdById, personHours, rateMinPerUnit, vsExpectedMinPerUnit) VALUES " +
+                        "('sw1', 'p1', NULL, NULL, 1.0, 'hours', 'manual', '2026-03-04T05:06:07Z', NULL, " +
+                        "60, 1, '[]', '', NULL, 0.0, NULL, NULL)"
+                )
+                val track = "INSERT INTO tracks (id, projectId, name, activity, source, startedAt, " +
+                    "endedAt, movingSeconds, lengthM, pointCount, geometryJson, recordedById) VALUES "
+                st.execute(track + "('k1', 'p1', 'R', 'mtb', 'recorded', '2026-05-06T07:08:09Z', NULL, 0, 0.0, 0, NULL, NULL)")
+                st.execute(track + "('k2', 'p1', 'R', 'mtb', 'imported', NULL, NULL, 0, 0.0, 0, NULL, NULL)")
+                val report = "INSERT INTO trail_reports (id, organisationId, projectId, status, kind, " +
+                    "severity, note, geometryJson, nearestTrailId, photosJson, reportedById, createdAt, " +
+                    "resolvedAt) VALUES "
+                st.execute(report + "('r1', 'local', NULL, 'caution', 'other', 'low', '', NULL, NULL, '[]', NULL, '2026-07-01T00:00:00Z', NULL)")
+                st.execute(report + "('r2', 'local', NULL, 'caution', 'other', 'low', '', NULL, NULL, '[]', NULL, '2026-07-01T00:00:00Z', '2026-07-02T00:00:00Z')")
+            }
+
+            applyMigration4To5(conn)
+
+            fun row(sql: String): Pair<String?, String?> = conn.createStatement().use { st ->
+                val rs = st.executeQuery(sql)
+                assertTrue("row for: $sql", rs.next())
+                rs.getString(1) to rs.getString(2)
+            }
+            val nowPair = migrationNow to migrationNow
+            assertEquals(nowPair, row("SELECT createdAt, updatedAt FROM projects WHERE id = 'p1'"))
+            assertEquals(nowPair, row("SELECT createdAt, updatedAt FROM trails WHERE id = 'tr1'"))
+            assertEquals(nowPair, row("SELECT createdAt, updatedAt FROM structures WHERE id = 's1'"))
+            assertEquals(
+                "2026-01-02T00:00:00Z" to "2026-01-02T00:00:00Z",
+                row("SELECT createdAt, updatedAt FROM tasks WHERE id = 't1'"),
+            )
+            assertEquals(nowPair, row("SELECT createdAt, updatedAt FROM tasks WHERE id = 't2'"))
+            assertEquals(
+                "2026-03-04T05:06:07Z" to "2026-03-04T05:06:07Z",
+                row("SELECT createdAt, updatedAt FROM segment_work WHERE id = 'sw1'"),
+            )
+            assertEquals(
+                "2026-05-06T07:08:09Z" to "2026-05-06T07:08:09Z",
+                row("SELECT createdAt, updatedAt FROM tracks WHERE id = 'k1'"),
+            )
+            assertEquals(nowPair, row("SELECT createdAt, updatedAt FROM tracks WHERE id = 'k2'"))
+            assertEquals(
+                "2026-07-01T00:00:00Z" to "2026-07-01T00:00:00Z",
+                row("SELECT createdAt, updatedAt FROM trail_reports WHERE id = 'r1'"),
+            )
+            assertEquals(
+                "2026-07-01T00:00:00Z" to "2026-07-02T00:00:00Z",
+                row("SELECT createdAt, updatedAt FROM trail_reports WHERE id = 'r2'"),
+            )
+            // Existing data stays as it was.
+            assertEquals("Blue" to "p1", row("SELECT name, id FROM projects WHERE id = 'p1'"))
+            assertEquals("p1" to "T", row("SELECT projectId, name FROM trails WHERE id = 'tr1'"))
+        }
+    }
+
+    @Test
+    fun migrate4To5_newRowsWithoutTimestampsGetTheEmptyDefault() {
+        freshV4Connection().use { conn ->
+            applyMigration4To5(conn)
+            conn.createStatement().use { st ->
+                st.execute(
+                    "INSERT INTO projects (id, organisationId, name, description, activity, status) " +
+                        "VALUES ('p9', 'local', 'X', '', 'mtb', 'active')"
+                )
+                val rs = st.executeQuery("SELECT createdAt, updatedAt FROM projects WHERE id = 'p9'")
+                assertTrue(rs.next())
+                assertEquals("", rs.getString(1))
+                assertEquals("", rs.getString(2))
             }
         }
     }

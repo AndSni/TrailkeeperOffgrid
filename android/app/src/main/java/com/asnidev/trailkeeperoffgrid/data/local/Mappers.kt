@@ -25,6 +25,8 @@ fun ProjectDto.toEntity() =
         description = description,
         activity = activity,
         status = status,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
     )
 
 fun ProjectEntity.toDto() =
@@ -35,6 +37,8 @@ fun ProjectEntity.toDto() =
         description = description,
         activity = activity,
         status = status,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
     )
 
 fun TrailDto.toEntity() =
@@ -49,6 +53,8 @@ fun TrailDto.toEntity() =
         source = source,
         lengthM = lengthM,
         geometryJson = geometry?.toString(),
+        createdAt = createdAt,
+        updatedAt = updatedAt,
     )
 
 fun TaskDto.toEntity() =
@@ -67,6 +73,7 @@ fun TaskDto.toEntity() =
         assigneeIdsJson = gson.toJson(assigneeIds),
         photosJson = gson.toJson(photos),
         updatedAt = updatedAt,
+        createdAt = createdAt,
     )
 
 fun WorkLogDto.toEntity() =
@@ -135,6 +142,8 @@ fun SegmentWorkDto.toEntity() =
         personHours = personHours,
         rateMinPerUnit = rateMinPerUnit,
         vsExpectedMinPerUnit = vsExpectedMinPerUnit,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
     )
 
 fun StructureDto.toEntity() =
@@ -152,6 +161,8 @@ fun StructureDto.toEntity() =
         installedOn = installedOn,
         inspectionIntervalDays = inspectionIntervalDays,
         notes = notes,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
     )
 
 fun InspectionFormDto.toEntity() =
@@ -193,6 +204,8 @@ fun TrackDto.toEntity() =
         pointCount = pointCount,
         geometryJson = geometry?.toString(),
         recordedById = recordedById,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
     )
 
 fun NotificationDto.toEntity() =
@@ -207,3 +220,147 @@ fun NotificationDto.toEntity() =
         createdAt = createdAt,
         readAt = readAt,
     )
+
+// ---- import sanitizers (Backup / ShareBundle) ------------------------------
+//
+// Gson builds these entities without their constructor, so a field that an
+// old backup or share file does not contain is `null` even when the Kotlin
+// type is non-null (Kotlin defaults do not apply). Room then fails with an
+// NPE or a NOT NULL error. Each `sanitized(now)` below:
+//  - returns null for a row without its primary key (the caller drops it),
+//  - replaces null in every non-null String column with "",
+//  - fills a missing createdAt / updatedAt with the same backfill rules as
+//    TrailkeeperDb.MIGRATION_4_5 (fallback: [now], the import time).
+// The helpers take `String?` on purpose: the null check then really runs,
+// although the declared property type is non-null.
+
+private fun nn(v: String?): String = v ?: ""
+
+private fun ts(v: String?, fallback: String): String = if (v.isNullOrEmpty()) fallback else v
+
+private fun hasKey(v: String?): Boolean = !v.isNullOrEmpty()
+
+fun ProjectEntity.sanitized(now: String): ProjectEntity? {
+    if (!hasKey(id)) return null
+    val created = ts(createdAt, now)
+    return copy(
+        organisationId = nn(organisationId), name = nn(name), description = nn(description),
+        activity = nn(activity), status = nn(status),
+        createdAt = created, updatedAt = ts(updatedAt, created),
+    )
+}
+
+fun TrailEntity.sanitized(now: String): TrailEntity? {
+    if (!hasKey(id)) return null
+    val created = ts(createdAt, now)
+    return copy(
+        organisationId = nn(organisationId), name = nn(name), activity = nn(activity),
+        difficulty = nn(difficulty), status = nn(status), source = nn(source),
+        createdAt = created, updatedAt = ts(updatedAt, created),
+    )
+}
+
+fun TaskEntity.sanitized(now: String): TaskEntity? {
+    if (!hasKey(id)) return null
+    val created = ts(createdAt, ts(updatedAt, now))
+    return copy(
+        projectId = nn(projectId), organisationId = nn(organisationId), title = nn(title),
+        description = nn(description), taskType = nn(taskType), priority = nn(priority),
+        status = nn(status), assigneeIdsJson = ts(assigneeIdsJson, "[]"),
+        photosJson = ts(photosJson, "[]"),
+        createdAt = created, updatedAt = ts(updatedAt, created),
+    )
+}
+
+fun WorkLogEntity.sanitized(now: String): WorkLogEntity? {
+    if (!hasKey(id)) return null
+    return copy(
+        projectId = nn(projectId), userId = nn(userId), workedOn = nn(workedOn), note = nn(note),
+        updatedAt = ts(updatedAt, now),
+    )
+}
+
+fun ProjectMemberEntity.sanitized(): ProjectMemberEntity? {
+    if (!hasKey(projectId) || !hasKey(userId)) return null
+    return copy(email = nn(email), name = nn(name), projectRole = nn(projectRole))
+}
+
+fun MessageEntity.sanitized(now: String): MessageEntity? {
+    if (!hasKey(id)) return null
+    return copy(
+        projectId = nn(projectId), body = nn(body),
+        mentionedUserIdsJson = ts(mentionedUserIdsJson, "[]"), createdAt = ts(createdAt, now),
+    )
+}
+
+fun NotificationEntity.sanitized(now: String): NotificationEntity? {
+    if (!hasKey(id)) return null
+    return copy(
+        type = nn(type), subjectType = nn(subjectType), subjectId = nn(subjectId), body = nn(body),
+        createdAt = ts(createdAt, now),
+    )
+}
+
+fun JobTypeEntity.sanitized(): JobTypeEntity? {
+    if (!hasKey(id)) return null
+    return copy(
+        activity = nn(activity), key = nn(key), label = nn(label), unit = ts(unit, "hours"),
+        color = nn(color), sortGroup = nn(sortGroup),
+    )
+}
+
+fun SegmentWorkEntity.sanitized(now: String): SegmentWorkEntity? {
+    if (!hasKey(id)) return null
+    val started = ts(startedAt, now)
+    val created = ts(createdAt, started)
+    return copy(
+        projectId = nn(projectId), unit = nn(unit), quantitySource = nn(quantitySource),
+        startedAt = started, equipmentJson = ts(equipmentJson, "[]"), notes = nn(notes),
+        createdAt = created, updatedAt = ts(updatedAt, created),
+    )
+}
+
+fun StructureEntity.sanitized(now: String): StructureEntity? {
+    if (!hasKey(id)) return null
+    val created = ts(createdAt, now)
+    return copy(
+        organisationId = nn(organisationId), name = nn(name),
+        structureType = ts(structureType, "other"), status = nn(status), material = nn(material),
+        color = nn(color), notes = nn(notes),
+        createdAt = created, updatedAt = ts(updatedAt, created),
+    )
+}
+
+fun StructureTypeEntity.sanitized(): StructureTypeEntity? = if (hasKey(key)) this else null
+
+fun InspectionFormEntity.sanitized(): InspectionFormEntity? {
+    if (!hasKey(id)) return null
+    return copy(name = nn(name), targetType = nn(targetType), fieldsJson = ts(fieldsJson, "[]"))
+}
+
+fun InspectionEntity.sanitized(now: String): InspectionEntity? {
+    if (!hasKey(id)) return null
+    return copy(
+        projectId = nn(projectId), structureId = nn(structureId), inspectedOn = ts(inspectedOn, now),
+        answersJson = ts(answersJson, "{}"), notes = nn(notes),
+    )
+}
+
+fun TrailReportEntity.sanitized(now: String): TrailReportEntity? {
+    if (!hasKey(id)) return null
+    val created = ts(createdAt, now)
+    return copy(
+        organisationId = nn(organisationId), status = nn(status), kind = nn(kind),
+        severity = nn(severity), note = nn(note), photosJson = ts(photosJson, "[]"),
+        createdAt = created, updatedAt = ts(updatedAt, resolvedAt ?: created),
+    )
+}
+
+fun TrackEntity.sanitized(now: String): TrackEntity? {
+    if (!hasKey(id)) return null
+    val created = ts(createdAt, ts(startedAt, now))
+    return copy(
+        projectId = nn(projectId), name = nn(name), activity = nn(activity), source = nn(source),
+        createdAt = created, updatedAt = ts(updatedAt, created),
+    )
+}
