@@ -112,4 +112,27 @@ class SanitizedLimitsTest {
         }
         assertNotNull(task("3f2a-uuid_like.id").sanitized(now))
     }
+
+    @Test
+    fun `job type import follows editor rules`() {
+        val j = JobTypeEntity("j", "a", "k", "Dig\u202E\u0007", "parsec", 500, Double.NaN, "#fff", "g").sanitized()!!
+        assertEquals("Dig", j.label)
+        assertEquals("hours", j.unit)
+        assertEquals(50, j.defaultCrew)
+        assertNull(j.expectedRate)
+        val k = JobTypeEntity("j", "a", "k", "x", "km", -3, 12.5, "#fff", "g").sanitized()!!
+        assertEquals("km", k.unit)
+        assertEquals(1, k.defaultCrew)
+        assertEquals(12.5, k.expectedRate!!, 0.0)
+        assertNull(JobTypeEntity("j", "a", "k", "x", "km", 1, 20_000.0, "#fff", "g").sanitized()!!.expectedRate)
+    }
+
+    @Test
+    fun `form import stores only clean fields`() {
+        val f = InspectionFormEntity(
+            "f", "n", "any", """[null,{"label":"x"},{"key":"a","type":"bool"}]""", 1, true,
+        ).sanitized()
+        assertNotNull(f)
+        assertTrue(f!!.fieldsJson.contains("\"a\"") && !f.fieldsJson.contains("null"))
+    }
 }

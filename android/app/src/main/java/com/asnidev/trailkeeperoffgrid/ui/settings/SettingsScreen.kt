@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -66,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.asnidev.trailkeeperoffgrid.data.HourValueRules
 import com.asnidev.trailkeeperoffgrid.BuildConfig
 import com.asnidev.trailkeeperoffgrid.data.OfflineEstimate
 import com.asnidev.trailkeeperoffgrid.data.OfflineMaps
@@ -80,6 +82,9 @@ fun SettingsScreen(
     initialOfflineMaps: Boolean = false,
     vm: SettingsViewModel = viewModel(),
 ) {
+    // Remembered before the sub-screen branches, so Back from a sub-screen
+    // returns to the same place in the list.
+    val listState = rememberLazyListState()
     var browsingCountries by rememberSaveable { mutableStateOf(initialOfflineMaps) }
     if (browsingCountries) {
         BackHandler { browsingCountries = false }
@@ -90,6 +95,20 @@ fun SettingsScreen(
     if (editingTypes) {
         BackHandler { editingTypes = false }
         StructureTypesScreen(vm = vm, onBack = { editingTypes = false })
+        return
+    }
+    var editingJobTypes by rememberSaveable { mutableStateOf(false) }
+    if (editingJobTypes) {
+        BackHandler { editingJobTypes = false }
+        JobTypesScreen(vm = vm, onBack = { editingJobTypes = false })
+        return
+    }
+    var editingForms by rememberSaveable { mutableStateOf(false) }
+    if (editingForms) {
+        InspectionFormsScreen(
+            vm = vm,
+            onBack = { editingForms = false },
+        )
         return
     }
     var showingDevOptions by rememberSaveable { mutableStateOf(false) }
@@ -124,6 +143,7 @@ fun SettingsScreen(
     ) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding),
+            state = listState,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -132,6 +152,9 @@ fun SettingsScreen(
             item { OfflineMapsCard(vm, onBrowseAll = { browsingCountries = true }) }
             item { MapScopeCard(vm) }
             item { StructureTypesCard(onManage = { editingTypes = true }) }
+            item { JobTypesCard(onManage = { editingJobTypes = true }) }
+            item { InspectionFormsCard(onManage = { editingForms = true }) }
+            item { VolunteerHoursCard(vm) }
             item { RemindersCard(vm) }
             item { BackupCard(vm) }
             item { StorageCard(vm) }
@@ -754,6 +777,88 @@ private fun StructureTypesCard(onManage: () -> Unit) {
         )
         OutlinedButton(onClick = onManage) {
             Text("Manage structure types")
+        }
+    }
+}
+
+@Composable
+private fun JobTypesCard(onManage: () -> Unit) {
+    SectionCard("Job types") {
+        Text(
+            "The kinds of work you time on the Work tab. Set the unit, the usual " +
+                "crew size and the expected rate for each.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(onClick = onManage) { Text("Manage job types") }
+    }
+}
+
+@Composable
+private fun InspectionFormsCard(onManage: () -> Unit) {
+    SectionCard("Inspection forms") {
+        Text(
+            "The checklists you fill in when you inspect a structure. Add, " +
+                "edit or copy a form.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(onClick = onManage) { Text("Manage inspection forms") }
+    }
+}
+
+@Composable
+private fun VolunteerHoursCard(vm: SettingsViewModel) {
+    val stored by vm.hourValue.collectAsState()
+    var amount by rememberSaveable(stored) {
+        mutableStateOf(stored?.amount?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "")
+    }
+    var currency by rememberSaveable(stored) { mutableStateOf(stored?.currency ?: "") }
+    var amountError by rememberSaveable { mutableStateOf<String?>(null) }
+    var currencyError by rememberSaveable { mutableStateOf<String?>(null) }
+    SectionCard("Volunteer hours") {
+        Text(
+            "Optional. Used only in the hours CSV.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = amount,
+            onValueChange = { v -> amount = v.filter { it.isDigit() || it == '.' || it == ',' }.take(12); amountError = null },
+            label = { Text("Value of one volunteer hour") },
+            singleLine = true,
+            isError = amountError != null,
+            supportingText = amountError?.let { e -> { Text(e) } },
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = currency,
+            onValueChange = { v -> currency = v.filter { !it.isISOControl() }.take(8); currencyError = null },
+            label = { Text("Currency") },
+            singleLine = true,
+            isError = currencyError != null,
+            supportingText = currencyError?.let { e -> { Text(e) } },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                val parsed = amount.trim().replace(',', '.').toDoubleOrNull()
+                amountError = if (parsed == null) "Enter the value as a number" else HourValueRules.checkAmount(parsed)
+                currencyError = HourValueRules.checkCurrency(currency)
+                if (amountError == null && currencyError == null) {
+                    vm.saveHourValue(amount, currency) { currencyError = it }
+                }
+            }) { Text("Save") }
+            OutlinedButton(
+                enabled = stored != null || amount.isNotEmpty() || currency.isNotEmpty(),
+                onClick = {
+                    vm.clearHourValue()
+                    amount = ""; currency = ""; amountError = null; currencyError = null
+                },
+            ) { Text("Clear") }
         }
     }
 }

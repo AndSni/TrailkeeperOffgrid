@@ -64,7 +64,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.asnidev.trailkeeperoffgrid.data.AnswerLine
+import com.asnidev.trailkeeperoffgrid.data.InspectionAnswers
 import androidx.compose.foundation.text.KeyboardOptions
 import com.asnidev.trailkeeperoffgrid.data.ShareBundle
 import com.asnidev.trailkeeperoffgrid.data.SortList
@@ -95,6 +99,7 @@ fun StructuresTab(
     val structures by vm.structures.collectAsState()
     val structureTypes by vm.structureTypes.collectAsState()
     val forms by vm.forms.collectAsState()
+    val allForms by vm.allForms.collectAsState()
     val inspections by vm.inspections.collectAsState()
     val saving by vm.saving.collectAsState()
     val message by vm.message.collectAsState()
@@ -175,6 +180,7 @@ fun StructuresTab(
                 structure = open,
                 inspections = inspections.filter { it.structureId == open.id },
                 forms = forms,
+                allForms = allForms,
                 saving = saving,
                 onBack = { openId = null },
                 onLog = { formId, answers, risk, condition, notes ->
@@ -309,6 +315,7 @@ private fun StructureDetail(
     structure: StructureEntity,
     inspections: List<InspectionEntity>,
     forms: List<InspectionFormEntity>,
+    allForms: List<InspectionFormEntity>,
     saving: Boolean,
     onBack: () -> Unit,
     onLog: (String?, Map<String, Any?>, String?, String?, String) -> Unit,
@@ -372,13 +379,14 @@ private fun StructureDetail(
             }
         }
         items(inspections, key = { it.id }) { i ->
-            InspectionCard(i, onLongPress = { editingInspection = i })
+            InspectionCard(i, allForms.firstOrNull { it.id == i.formId }, onLongPress = { editingInspection = i })
         }
     }
 
     if (showForm) {
         InspectionSheet(
             forms = forms,
+            structureType = structure.structureType,
             saving = saving,
             onDismiss = { showForm = false },
             onSubmit = { formId, answers, risk, condition, notes ->
@@ -404,8 +412,31 @@ private fun StructureDetail(
     }
 }
 
+private const val COLLAPSED_ANSWERS = 4
+
 @Composable
-private fun InspectionCard(i: InspectionEntity, onLongPress: () -> Unit) {
+private fun InspectionCard(i: InspectionEntity, form: InspectionFormEntity?, onLongPress: () -> Unit) {
+    val lines = remember(i.answersJson, form?.fieldsJson) {
+        InspectionAnswers.format(form?.let { formFields(it) }.orEmpty(), i.answersJson)
+    }
+    var expanded by rememberSaveable(i.id) { mutableStateOf(false) }
+    val answerCount = lines.count { !it.isHeading }
+    val shown = if (expanded || answerCount <= COLLAPSED_ANSWERS) {
+        lines
+    } else {
+        // First 4 answers; a heading with no answer left under it is dropped.
+        val out = ArrayList<AnswerLine>()
+        var count = 0
+        for (l in lines) {
+            if (!l.isHeading) {
+                if (count == COLLAPSED_ANSWERS) break
+                count++
+            }
+            out.add(l)
+        }
+        if (out.lastOrNull()?.isHeading == true) out.removeAt(out.lastIndex)
+        out
+    }
     // Hold for 1s -> edit/delete; matches the structure-card gesture above.
     Card(
         modifier = Modifier.fillMaxWidth().pointerInput(i.id) {
@@ -428,8 +459,40 @@ private fun InspectionCard(i: InspectionEntity, onLongPress: () -> Unit) {
                 Text(formatInspectedOn(i.inspectedOn), style = MaterialTheme.typography.titleSmall)
                 i.risk?.let { RiskTag(it) }
             }
+            if (i.formId != null) {
+                val name = form?.name ?: "Removed form"
+                val version = i.formVersion?.let { " \u00b7 v$it" }.orEmpty()
+                Text(
+                    name + version,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             i.condition?.let {
-                Text("Set condition: ${it.replace('_', ' ')}", style = MaterialTheme.typography.labelMedium)
+                Text(InspectionAnswers.conditionLine(it), style = MaterialTheme.typography.labelMedium)
+            }
+            for (l in shown) {
+                if (l.isHeading) {
+                    Text(
+                        l.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                } else {
+                    // A long text answer is cut to 3 lines until "Show all".
+                    Text(
+                        "${l.label}: ${l.value}",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = if (expanded) Int.MAX_VALUE else 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (answerCount > COLLAPSED_ANSWERS) {
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "Show less" else "Show all ($answerCount)")
+                }
             }
             if (i.notes.isNotBlank()) {
                 Text(i.notes, style = MaterialTheme.typography.bodySmall)
@@ -573,24 +636,8 @@ private fun EditInspectionDialog(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text("Risk", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = risk == null, onClick = { risk = null }, label = { Text("—") })
-                    INSPECTION_RISKS.forEach { r ->
-                        FilterChip(selected = risk == r, onClick = { risk = r }, label = { Text(r) })
-                    }
-                }
-                Text("Set structure condition", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = condition == null, onClick = { condition = null }, label = { Text("—") })
-                    STRUCTURE_STATUSES.forEach { c ->
-                        FilterChip(
-                            selected = condition == c,
-                            onClick = { condition = c },
-                            label = { Text(c.replace('_', ' ')) },
-                        )
-                    }
-                }
+                OptionDropdown("Risk", risk, INSPECTION_RISKS) { risk = it }
+                OptionDropdown("Structure condition", condition, STRUCTURE_STATUSES) { condition = it }
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
@@ -693,10 +740,23 @@ private fun AddStructureForm(
 @Composable
 private fun InspectionSheet(
     forms: List<InspectionFormEntity>,
+    structureType: String,
     saving: Boolean,
     onDismiss: () -> Unit,
     onSubmit: (String?, Map<String, Any?>, String?, String?, String) -> Unit,
 ) {
+    // Only active forms. Forms for this structure type first, then "any", then the rest.
+    val menuForms = remember(forms, structureType) {
+        forms.filter { it.isActive }.sortedWith(
+            compareBy<InspectionFormEntity> {
+                when (it.targetType) {
+                    structureType -> 0
+                    "any" -> 1
+                    else -> 2
+                }
+            }.thenBy { it.name.lowercase() },
+        )
+    }
     var formId by remember { mutableStateOf<String?>(null) }
     var formMenu by remember { mutableStateOf(false) }
     val answers = remember { mutableStateMapOf<String, Any?>() }
@@ -727,7 +787,7 @@ private fun InspectionSheet(
                                 formMenu = false
                             },
                         )
-                        forms.forEach { f ->
+                        menuForms.forEach { f ->
                             DropdownMenuItem(
                                 text = { Text("${f.name} · v${f.version}") },
                                 onClick = {
@@ -754,33 +814,8 @@ private fun InspectionSheet(
                 }
 
                 HorizontalDivider()
-                Text("Risk", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = risk == null, onClick = { risk = null }, label = { Text("—") })
-                    INSPECTION_RISKS.forEach { r ->
-                        FilterChip(
-                            selected = risk == r,
-                            onClick = { risk = r },
-                            label = { Text(r) },
-                        )
-                    }
-                }
-
-                Text("Set structure condition (optional)", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(
-                        selected = condition == null,
-                        onClick = { condition = null },
-                        label = { Text("—") },
-                    )
-                    STRUCTURE_STATUSES.forEach { c ->
-                        FilterChip(
-                            selected = condition == c,
-                            onClick = { condition = c },
-                            label = { Text(c.replace('_', ' ')) },
-                        )
-                    }
-                }
+                OptionDropdown("Risk", risk, INSPECTION_RISKS) { risk = it }
+                OptionDropdown("Structure condition (optional)", condition, STRUCTURE_STATUSES) { condition = it }
 
                 OutlinedTextField(
                     value = notes,
@@ -910,6 +945,42 @@ private fun Tag(text: String, color: Color) {
 
 /** New structures start with this type; deleted types also fall back to it. */
 private const val DEFAULT_STRUCTURE_TYPE = "other"
+
+/** "needs_repair" shown as "Needs repair". */
+private fun optionLabel(v: String): String =
+    v.replace('_', ' ').replaceFirstChar { it.uppercase(java.util.Locale.ROOT) }
+
+/** Read-only full-width dropdown: "Not set" (null) plus [options]; stores the raw option value. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OptionDropdown(label: String, value: String?, options: List<String>, onValue: (String?) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = value?.let { optionLabel(it) } ?: "Not set",
+            onValueChange = {},
+            readOnly = true,
+            singleLine = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier.menuAnchor().fillMaxWidth().heightIn(min = 56.dp),
+        )
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("Not set") },
+                onClick = { onValue(null); expanded = false },
+                modifier = Modifier.heightIn(min = 48.dp),
+            )
+            options.forEach { o ->
+                DropdownMenuItem(
+                    text = { Text(optionLabel(o)) },
+                    onClick = { onValue(o); expanded = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -120,6 +120,9 @@ interface SegmentWorkDao {
 
     @Query("DELETE FROM segment_work WHERE id = :id") suspend fun deleteById(id: String)
 
+    @Query("UPDATE segment_work SET jobTypeId = :toId, updatedAt = :now WHERE jobTypeId = :fromId")
+    suspend fun reassignJobType(fromId: String, toId: String, now: String)
+
     @Query("DELETE FROM segment_work WHERE projectId = :projectId")
     suspend fun deleteForProject(projectId: String)
 }
@@ -182,6 +185,9 @@ interface InspectionFormDao {
     @Query("SELECT * FROM inspection_forms ORDER BY name")
     fun observeAll(): Flow<List<InspectionFormEntity>>
 
+    @Query("SELECT * FROM inspection_forms")
+    suspend fun listAll(): List<InspectionFormEntity>
+
     @Query("SELECT * FROM inspection_forms WHERE id = :id")
     suspend fun getById(id: String): InspectionFormEntity?
 
@@ -200,6 +206,9 @@ interface InspectionDao {
     @Query("SELECT * FROM inspections") suspend fun listAll(): List<InspectionEntity>
 
     @Query("SELECT * FROM inspections WHERE id = :id") suspend fun getById(id: String): InspectionEntity?
+
+    @Query("SELECT COUNT(*) FROM inspections WHERE formId = :formId")
+    suspend fun countForForm(formId: String): Int
 
     @Query("DELETE FROM inspections WHERE id = :id") suspend fun deleteById(id: String)
 

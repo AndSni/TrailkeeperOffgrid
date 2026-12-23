@@ -7,8 +7,9 @@ import com.asnidev.trailkeeperoffgrid.data.local.JobTypeEntity
  * registration. Offgrid has no registration, so [LocalStore] inserts this
  * list the first time it finds the `job_types` table empty. Units are
  * `hours | km | m2 | count`; `expectedRate` is minutes per unit (null = no
- * target). The user can't edit these yet — a job-type admin screen is a
- * later slice.
+ * target). The user can add, edit and delete job types in Settings. The
+ * `general` type is permanent: deleting another type moves its work records
+ * to `general`.
  */
 object DefaultJobTypes {
     fun seed(): List<JobTypeEntity> = listOf(

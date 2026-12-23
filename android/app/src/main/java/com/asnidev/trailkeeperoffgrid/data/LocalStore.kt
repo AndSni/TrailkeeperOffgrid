@@ -3,6 +3,8 @@ package com.asnidev.trailkeeperoffgrid.data
 import android.content.Context
 import androidx.room.withTransaction
 import com.asnidev.trailkeeperoffgrid.data.local.InspectionEntity
+import com.asnidev.trailkeeperoffgrid.data.local.InspectionFormEntity
+import com.asnidev.trailkeeperoffgrid.data.local.JobTypeEntity
 import com.asnidev.trailkeeperoffgrid.data.local.MessageEntity
 import com.asnidev.trailkeeperoffgrid.data.local.ProjectEntity
 import com.asnidev.trailkeeperoffgrid.data.local.SegmentWorkEntity
@@ -13,6 +15,7 @@ import com.asnidev.trailkeeperoffgrid.data.local.TrackEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailkeeperDb
 import com.asnidev.trailkeeperoffgrid.model.InspectionCreateRequest
+import com.asnidev.trailkeeperoffgrid.model.InspectionFieldDto
 import com.asnidev.trailkeeperoffgrid.model.RollupDto
 import com.asnidev.trailkeeperoffgrid.model.RollupGroupDto
 import com.asnidev.trailkeeperoffgrid.model.SegmentWorkCreateRequest
@@ -26,6 +29,8 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonParser
 import java.io.File
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -508,6 +513,167 @@ object LocalStore {
         }
     }
 
+    // ---- job-type editor ---------------------------------------------
+
+    private suspend fun checkJobType(
+        id: String?,
+        label: String,
+        unit: String,
+        defaultCrew: Int,
+        expectedRate: Double?,
+    ) {
+        val others = db.jobTypeDao().listAll().filter { it.id != id }.map { it.label }
+        JobTypeRules.check(label, unit, defaultCrew, expectedRate, others)
+            ?.let { throw IllegalArgumentException(it) }
+    }
+
+    /** Adds a job type; returns its id. Throws [IllegalArgumentException] on bad input. */
+    suspend fun addJobType(label: String, unit: String, defaultCrew: Int, expectedRate: Double?): String {
+        checkJobType(null, label, unit, defaultCrew, expectedRate)
+        val id = newId()
+        db.jobTypeDao().upsert(
+            JobTypeEntity(
+                id = id,
+                activity = "",
+                key = JobTypeRules.slug(label).ifEmpty { "custom" },
+                label = label.trim(),
+                unit = unit,
+                defaultCrew = defaultCrew,
+                expectedRate = expectedRate,
+                color = JobTypeRules.colorFor(db.jobTypeDao().count()),
+                sortGroup = "custom",
+            )
+        )
+        return id
+    }
+
+    /** Existing work records keep their own unit and quantity. */
+    suspend fun updateJobType(
+        id: String,
+        label: String,
+        unit: String,
+        defaultCrew: Int,
+        expectedRate: Double?,
+    ) {
+        val row = db.jobTypeDao().getById(id) ?: throw IllegalArgumentException("Job type not found")
+        checkJobType(id, label, unit, defaultCrew, expectedRate)
+        db.jobTypeDao().upsert(
+            row.copy(label = label.trim(), unit = unit, defaultCrew = defaultCrew, expectedRate = expectedRate)
+        )
+    }
+
+    /** Its work records move to "general" (General trail work), which stays. */
+    suspend fun deleteJobType(id: String) {
+        require(id != JobTypeRules.GENERAL_ID) { "\"General trail work\" can't be deleted" }
+        db.withTransaction {
+            ensureGeneralJobType()
+            db.segmentWorkDao().reassignJobType(id, JobTypeRules.GENERAL_ID, nowIso())
+            db.jobTypeDao().deleteById(id)
+        }
+    }
+
+    private suspend fun ensureGeneralJobType() {
+        if (db.jobTypeDao().getById(JobTypeRules.GENERAL_ID) == null) {
+            DefaultJobTypes.seed().firstOrNull { it.id == JobTypeRules.GENERAL_ID }
+                ?.let { db.jobTypeDao().upsert(it) }
+        }
+    }
+
+    // ---- inspection forms --------------------------------------------
+
+    /**
+     * Creates ([id] null) or updates a form; returns its id. An update with
+     * changed fields increments `version`. Throws [IllegalArgumentException]
+     * with the rule error on bad input.
+     */
+    suspend fun saveInspectionForm(
+        id: String?,
+        name: String,
+        targetType: String,
+        fields: List<InspectionFieldDto>,
+    ): String {
+        val clean = InspectionFormRules.normalize(fields)
+        InspectionFormRules.check(name, targetType, clean)?.let { throw IllegalArgumentException(it) }
+        val json = gson.toJson(clean)
+        InspectionFormRules.checkJson(json)?.let { throw IllegalArgumentException(it) }
+        val dao = db.inspectionFormDao()
+        if (id == null) {
+            val newFormId = newId()
+            dao.upsert(
+                InspectionFormEntity(newFormId, name.trim(), targetType.trim(), json, 1, true)
+            )
+            return newFormId
+        }
+        val old = dao.getById(id) ?: throw IllegalArgumentException("Form not found")
+        dao.upsert(
+            old.copy(
+                name = name.trim(),
+                targetType = targetType.trim(),
+                fieldsJson = json,
+                version = if (json != old.fieldsJson) old.version + 1 else old.version,
+            )
+        )
+        return id
+    }
+
+    /** A new active form "<name> (copy)", version 1; returns its id. */
+    suspend fun copyInspectionForm(id: String): String {
+        val old = db.inspectionFormDao().getById(id) ?: throw IllegalArgumentException("Form not found")
+        val suffix = " (copy)"
+        val copy = old.copy(
+            id = newId(),
+            name = old.name.take(InspectionFormRules.MAX_NAME_CHARS - suffix.length).trimEnd() + suffix,
+            version = 1,
+            isActive = true,
+        )
+        db.inspectionFormDao().upsert(copy)
+        return copy.id
+    }
+
+    /** A form with inspections only becomes inactive (old inspections keep their labels); else the row goes. */
+    suspend fun deleteInspectionForm(id: String) {
+        db.withTransaction {
+            val form = db.inspectionFormDao().getById(id) ?: return@withTransaction
+            if (db.inspectionDao().countForForm(id) > 0) {
+                db.inspectionFormDao().upsert(form.copy(isActive = false))
+            } else {
+                db.inspectionFormDao().deleteById(id)
+            }
+        }
+    }
+
+    // ---- volunteer-hours CSV ------------------------------------------
+
+    /** Number of work records of the project in the local date range [from]..[to]. */
+    suspend fun countHoursRecords(projectId: String, from: LocalDate, to: LocalDate): Int =
+        withContext(Dispatchers.Default) {
+            HoursCsv.count(db.segmentWorkDao().listForProject(projectId), from, to, ZoneId.systemDefault())
+        }
+
+    /** Writes `cache/shares/hours-<project>-<from>-<to>.csv` and returns the file. */
+    suspend fun exportHoursCsv(projectId: String, from: LocalDate, to: LocalDate): File {
+        require(!from.isAfter(to)) { "From date is after To date" }
+        return withContext(Dispatchers.IO) {
+            val records = db.segmentWorkDao().listForProject(projectId)
+            val jobTypes = db.jobTypeDao().listAll()
+            val trails = db.trailDao().listForOrg(Identity.ORG_ID)
+            val hourValue = HourValuePrefs.current()
+            val dir = File(appContext.cacheDir, "shares").apply { mkdirs() }
+            // The project name reads better than its id; fileName() keeps only safe chars.
+            val label = db.projectDao().getById(projectId)?.name?.takeIf { it.isNotBlank() } ?: projectId
+            val file = File(dir, HoursCsv.fileName(label, from, to))
+            try {
+                file.bufferedWriter(Charsets.UTF_8).use { w ->
+                    HoursCsv.build(records, jobTypes, trails, from, to, ZoneId.systemDefault(), hourValue, w)
+                }
+            } catch (e: Throwable) {
+                file.delete()
+                throw e
+            }
+            file
+        }
+    }
+
     // ---- trail-condition reports (P5) ------------------------------
 
     suspend fun createTrailReport(
@@ -944,10 +1110,21 @@ object LocalStore {
 
     // ---- first-run seed + wipe -----------------------------------
 
-    /** Insert the default job types the first time the table is empty. */
+    /** Insert the default job types the first time the table is empty, make
+     * sure "general" exists, and add the default inspection forms once. */
     suspend fun seedIfEmpty() {
-        if (db.jobTypeDao().count() == 0) {
-            db.jobTypeDao().upsertAll(DefaultJobTypes.seed())
+        db.withTransaction {
+            if (db.jobTypeDao().count() == 0) {
+                db.jobTypeDao().upsertAll(DefaultJobTypes.seed())
+            }
+            ensureGeneralJobType()
+        }
+        if (!FormSeedPrefs.isSeeded(appContext)) {
+            db.withTransaction {
+                val have = db.inspectionFormDao().listAll().map { it.id }.toSet()
+                db.inspectionFormDao().upsertAll(DefaultInspectionForms.seed().filter { it.id !in have })
+            }
+            FormSeedPrefs.setSeeded(appContext, true)
         }
     }
 
@@ -955,6 +1132,7 @@ object LocalStore {
     suspend fun clear() {
         withContext(Dispatchers.IO) {
             db.clearAllTables()
+            FormSeedPrefs.setSeeded(appContext, false)
             runCatching { File(appContext.getExternalFilesDir(null), "photos").deleteRecursively() }
             runCatching { File(appContext.getExternalFilesDir(null), "tracks").deleteRecursively() }
         }

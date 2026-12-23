@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.lifecycleScope
+import com.asnidev.trailkeeperoffgrid.data.HourValuePrefs
 import com.asnidev.trailkeeperoffgrid.data.Identity
 import com.asnidev.trailkeeperoffgrid.data.LocalStore
 import com.asnidev.trailkeeperoffgrid.data.MapDisplayPrefs
@@ -31,6 +32,7 @@ class MainActivity : ComponentActivity() {
         ThemePrefs.init(applicationContext)
         MapScopePrefs.init(applicationContext)
         MapDisplayPrefs.init(applicationContext)
+        HourValuePrefs.init(applicationContext)
         ListSortPrefs.init(applicationContext)
         WhatsNewPrefs.init(applicationContext)
         TrailkeeperDb.init(applicationContext)

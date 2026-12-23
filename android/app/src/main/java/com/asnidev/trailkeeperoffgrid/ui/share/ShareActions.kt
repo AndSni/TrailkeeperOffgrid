@@ -12,7 +12,11 @@ import kotlinx.coroutines.launch
  * the one path all five share entry points (project/task/route/trail/
  * structure) go through; each just supplies its own [ShareBundle] export
  * call. */
-fun CoroutineScope.launchShare(context: Context, export: suspend () -> ShareBundle.Result) {
+fun CoroutineScope.launchShare(
+    context: Context,
+    mime: String = ShareBundle.MIME,
+    export: suspend () -> ShareBundle.Result,
+) {
     launch {
         val r = export()
         val file = r.file
@@ -22,7 +26,7 @@ fun CoroutineScope.launchShare(context: Context, export: suspend () -> ShareBund
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val send = Intent(Intent.ACTION_SEND).apply {
-            type = ShareBundle.MIME
+            type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

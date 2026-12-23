@@ -79,8 +79,9 @@ fun SegmentWorkTab(vm: SegmentWorkViewModel, trails: List<TrailEntity>, hasLocat
     var measuring by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<SegmentRecordRow?>(null) }
     val listState = rememberLazyListState()
-    // 3 fixed items come first: timer, divider, insights. The sort row is item 3.
-    ScrollToTopOnSortChange(listState, recordSort, index = 3)
+    // 4 fixed items come first: timer, export button, divider, insights. The sort row is item 4.
+    ScrollToTopOnSortChange(listState, recordSort, index = 4)
+    var exporting by rememberSaveable { mutableStateOf(false) }
 
     // Reload the productivity summary whenever the project's records change.
     LaunchedEffect(allRecords) { vm.loadRollup() }
@@ -115,6 +116,8 @@ fun SegmentWorkTab(vm: SegmentWorkViewModel, trails: List<TrailEntity>, hasLocat
             },
         )
     }
+
+    if (exporting) HoursExportDialog(vm, onDismiss = { exporting = false })
 
     Column(Modifier.fillMaxSize()) {
         message?.let {
@@ -153,6 +156,11 @@ fun SegmentWorkTab(vm: SegmentWorkViewModel, trails: List<TrailEntity>, hasLocat
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { TimerCard(vm, timer, jobTypes, trails, saving, onMeasure = { measuring = true }) }
+            item {
+                OutlinedButton(onClick = { exporting = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Export hours (CSV)")
+                }
+            }
             item { HorizontalDivider() }
             item { InsightsSection(rollup?.groups ?: emptyList(), groupBy, onGroupBy = vm::loadRollup) }
             if (records.isNotEmpty()) {

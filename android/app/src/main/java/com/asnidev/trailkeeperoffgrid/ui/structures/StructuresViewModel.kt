@@ -36,8 +36,7 @@ private val gson = Gson()
 private val FIELD_LIST = object : TypeToken<List<InspectionFieldDto>>() {}.type
 
 fun formFields(form: InspectionFormEntity): List<InspectionFieldDto> =
-    runCatching { gson.fromJson<List<InspectionFieldDto>>(form.fieldsJson, FIELD_LIST) }
-        .getOrDefault(emptyList())
+    com.asnidev.trailkeeperoffgrid.data.InspectionFormRules.parseFields(form.fieldsJson)
 
 /**
  * Structure inventory + inspection capture for one project (BLUEPRINT sec 3).
@@ -60,6 +59,12 @@ class StructuresViewModel(private val projectId: String) : ViewModel() {
         db.inspectionFormDao()
             .observeAll()
             .map { list -> list.filter { it.isActive } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** All forms, inactive too: an old inspection still shows its answers. */
+    val allForms: StateFlow<List<InspectionFormEntity>> =
+        db.inspectionFormDao()
+            .observeAll()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val inspections: StateFlow<List<InspectionEntity>> =

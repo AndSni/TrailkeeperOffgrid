@@ -60,6 +60,14 @@ data class SegmentRecordRow(
  */
 class SegmentWorkViewModel(private val projectId: String) : ViewModel() {
 
+    /** Number of work records of this project in the date range (inclusive). */
+    suspend fun countHours(from: java.time.LocalDate, to: java.time.LocalDate): Int =
+        runCatching { LocalStore.countHoursRecords(projectId, from, to) }.getOrDefault(0)
+
+    /** Writes the hours CSV; the error text is the exception message. */
+    suspend fun exportHours(from: java.time.LocalDate, to: java.time.LocalDate): Result<java.io.File> =
+        runCatching { LocalStore.exportHoursCsv(projectId, from, to) }
+
     fun ensureJobTypes() {
         viewModelScope.launch { runCatching { LocalStore.seedIfEmpty() } }
     }

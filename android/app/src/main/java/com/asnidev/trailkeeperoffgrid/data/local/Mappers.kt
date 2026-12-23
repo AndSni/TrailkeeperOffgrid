@@ -1,6 +1,8 @@
 package com.asnidev.trailkeeperoffgrid.data.local
 
 import com.asnidev.trailkeeperoffgrid.data.Geo
+import com.asnidev.trailkeeperoffgrid.data.InspectionFormRules
+import com.asnidev.trailkeeperoffgrid.data.JobTypeRules
 import com.asnidev.trailkeeperoffgrid.data.TextLimits
 import com.asnidev.trailkeeperoffgrid.data.ZipSafety
 import com.asnidev.trailkeeperoffgrid.model.InspectionDto
@@ -366,8 +368,10 @@ fun NotificationEntity.sanitized(now: String): NotificationEntity? {
 fun JobTypeEntity.sanitized(): JobTypeEntity? {
     if (!hasKey(id)) return null
     return copy(
-        activity = nm(activity), key = nm(key), label = nm(label),
-        unit = TextLimits.cap(if (unit.isNullOrEmpty()) "hours" else unit, TextLimits.MAX_NAME_CHARS),
+        activity = nm(activity), key = nm(key), label = JobTypeRules.cleanLabel(label),
+        unit = if (unit in JobTypeRules.UNITS) unit else "hours",
+        defaultCrew = defaultCrew.coerceIn(1, 50),
+        expectedRate = expectedRate?.takeIf { it.isFinite() && it > 0.0 && it <= 10_000.0 },
         color = nm(color), sortGroup = nm(sortGroup),
     )
 }
@@ -426,7 +430,7 @@ fun InspectionFormEntity.fitsRow() = TextLimits.fitsRow(id, name, targetType, fi
 
 fun InspectionFormEntity.sanitized(): InspectionFormEntity? {
     if (!hasKey(id)) return null
-    return copy(name = nm(name), targetType = nm(targetType), fieldsJson = js(fieldsJson, "[]"))
+    return copy(name = nm(name), targetType = nm(targetType), fieldsJson = InspectionFormRules.cleanJson(js(fieldsJson, "[]")))
         .takeIf { it.fitsRow() }
 }
 

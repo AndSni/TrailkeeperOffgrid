@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.asnidev.trailkeeperoffgrid.data.Backup
+import com.asnidev.trailkeeperoffgrid.data.HourValue
+import com.asnidev.trailkeeperoffgrid.data.HourValuePrefs
 import com.asnidev.trailkeeperoffgrid.data.Identity
 import com.asnidev.trailkeeperoffgrid.data.LocalStore
 import com.asnidev.trailkeeperoffgrid.data.MapDisplayPrefs
@@ -13,9 +15,12 @@ import com.asnidev.trailkeeperoffgrid.data.OfflineEstimate
 import com.asnidev.trailkeeperoffgrid.data.OfflineMaps
 import com.asnidev.trailkeeperoffgrid.data.Reminders
 import com.asnidev.trailkeeperoffgrid.data.ThemePrefs
+import com.asnidev.trailkeeperoffgrid.data.local.InspectionFormEntity
+import com.asnidev.trailkeeperoffgrid.data.local.JobTypeEntity
 import com.asnidev.trailkeeperoffgrid.data.local.ProjectEntity
 import com.asnidev.trailkeeperoffgrid.data.local.StructureTypeEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailkeeperDb
+import com.asnidev.trailkeeperoffgrid.model.InspectionFieldDto
 import kotlinx.coroutines.Job
 import org.maplibre.android.geometry.LatLngBounds
 import kotlinx.coroutines.cancelAndJoin
@@ -24,6 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -130,6 +136,21 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     val structureTypes: StateFlow<List<StructureTypeEntity>> =
         TrailkeeperDb.db.structureTypeDao().observeAll()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val jobTypes: StateFlow<List<JobTypeEntity>> =
+        TrailkeeperDb.db.jobTypeDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Active inspection forms only (deleted-but-used forms stay hidden). */
+    val inspectionForms: StateFlow<List<InspectionFormEntity>> =
+        TrailkeeperDb.db.inspectionFormDao().observeAll()
+            .map { list -> list.filter { it.isActive } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Null when the user has set no value for a volunteer hour. */
+    val hourValue: StateFlow<HourValue?> =
+        HourValuePrefs.flow()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -510,6 +531,75 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { LocalStore.deleteStructureType(key) }
                 .onFailure { e -> _message.value = e.message ?: "Couldn't delete the type" }
+        }
+    }
+
+    /** Saves the hour value. Returns an error text, or null on success (via [onResult]). */
+    fun saveHourValue(amountText: String, currency: String, onResult: (String?) -> Unit) {
+        val amount = amountText.trim().replace(',', '.').toDoubleOrNull()
+        if (amount == null) {
+            onResult("Enter the value as a number")
+            return
+        }
+        viewModelScope.launch {
+            val err = runCatching { HourValuePrefs.set(amount, currency) }
+                .exceptionOrNull()?.let { it.message ?: "Couldn't save the value" }
+            if (err == null) _message.value = "Hour value saved"
+            onResult(err)
+        }
+    }
+
+    fun clearHourValue() {
+        viewModelScope.launch {
+            runCatching { HourValuePrefs.clear() }
+                .onFailure { e -> _message.value = e.message ?: "Couldn't clear the value" }
+        }
+    }
+
+    /** [onResult] gets an error text, or null on success. */
+    fun saveJobType(
+        id: String?, label: String, unit: String, crew: Int, rate: Double?,
+        onResult: (String?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val err = runCatching {
+                if (id == null) LocalStore.addJobType(label, unit, crew, rate)
+                else LocalStore.updateJobType(id, label, unit, crew, rate)
+            }.exceptionOrNull()?.let { it.message ?: "Couldn't save the job type" }
+            onResult(err)
+        }
+    }
+
+    fun deleteJobType(id: String) {
+        viewModelScope.launch {
+            runCatching { LocalStore.deleteJobType(id) }
+                .onFailure { e -> _message.value = e.message ?: "Couldn't delete the job type" }
+        }
+    }
+
+    /** [onResult] gets an error text, or null on success. */
+    fun saveInspectionForm(
+        id: String?, name: String, targetType: String, fields: List<InspectionFieldDto>,
+        onResult: (String?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val err = runCatching { LocalStore.saveInspectionForm(id, name, targetType, fields) }
+                .exceptionOrNull()?.let { it.message ?: "Couldn't save the form" }
+            onResult(err)
+        }
+    }
+
+    fun copyInspectionForm(id: String) {
+        viewModelScope.launch {
+            runCatching { LocalStore.copyInspectionForm(id) }
+                .onFailure { e -> _message.value = e.message ?: "Couldn't copy the form" }
+        }
+    }
+
+    fun deleteInspectionForm(id: String) {
+        viewModelScope.launch {
+            runCatching { LocalStore.deleteInspectionForm(id) }
+                .onFailure { e -> _message.value = e.message ?: "Couldn't delete the form" }
         }
     }
 
