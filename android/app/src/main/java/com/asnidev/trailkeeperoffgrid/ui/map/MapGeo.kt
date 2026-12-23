@@ -7,7 +7,9 @@ import com.asnidev.trailkeeperoffgrid.data.local.TrackEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailReportEntity
 import com.google.gson.JsonArray
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 
@@ -25,7 +27,7 @@ object MapGeo {
     fun trailFeatures(trails: List<TrailEntity>, dimmed: Set<String> = emptySet()): String =
         featureCollection(
             trails.mapNotNull { t ->
-                t.geometryJson?.let { g ->
+                Geo.checkedGeometry(t.geometryJson)?.let { g ->
                     feature(
                         g,
                         """"id":${quote(t.id)},"kind":"trail","status":${quote(t.status)},"dim":${t.id in dimmed}""",
@@ -37,7 +39,7 @@ object MapGeo {
     fun taskFeatures(tasks: List<TaskEntity>): String =
         featureCollection(
             tasks.mapNotNull { t ->
-                t.geometryJson?.let { g ->
+                Geo.checkedGeometry(t.geometryJson)?.let { g ->
                     feature(
                         g,
                         """"id":${quote(t.id)},"kind":"task","priority":${quote(t.priority)},"status":${quote(t.status)}""",
@@ -52,7 +54,7 @@ object MapGeo {
     ): String =
         featureCollection(
             structures.mapNotNull { s ->
-                s.geometryJson?.let { g ->
+                Geo.checkedGeometry(s.geometryJson)?.let { g ->
                     val colorProp = if (s.color.isNotBlank()) ""","color":${quote(s.color)}""" else ""
                     feature(
                         g,
@@ -65,7 +67,7 @@ object MapGeo {
     fun reportFeatures(reports: List<TrailReportEntity>): String =
         featureCollection(
             reports.mapNotNull { r ->
-                r.geometryJson?.let { g ->
+                Geo.checkedGeometry(r.geometryJson)?.let { g ->
                     feature(
                         g,
                         """"id":${quote(r.id)},"kind":"report","status":${quote(r.status)},"severity":${quote(r.severity)},"resolved":${r.resolvedAt != null}""",
@@ -77,7 +79,7 @@ object MapGeo {
     fun trackFeatures(tracks: List<TrackEntity>): String =
         featureCollection(
             tracks.mapNotNull { t ->
-                t.geometryJson?.let { g ->
+                Geo.checkedGeometry(t.geometryJson)?.let { g ->
                     feature(g, """"id":${quote(t.id)},"kind":"track","source":${quote(t.source)}""")
                 }
             }
@@ -152,7 +154,7 @@ object MapGeo {
                 structures.filter { it.id in structureIds }.mapNotNull { it.geometryJson }
         ).forEach { collectPoints(it, boundsPts) }
 
-        val bounds = safeBounds(boundsPts)?.let { padBounds(it, 0.15) }
+        val bounds = safeBounds(boundsPts)?.let { b -> runCatching { padBounds(b, 0.15) }.getOrDefault(b) }
 
         return ProjectScope(trailIds, structureIds, bounds)
     }
@@ -165,7 +167,7 @@ object MapGeo {
     private fun featureCollection(features: List<String>): String =
         """{"type":"FeatureCollection","features":[${features.joinToString(",")}]}"""
 
-    private fun quote(s: String) = "\"${s.replace("\"", "\\\"")}\""
+    private fun quote(s: String) = JsonPrimitive(s).toString()
 
     private fun padBounds(b: LatLngBounds, frac: Double): LatLngBounds {
         val north = b.latitudeNorth
@@ -187,14 +189,16 @@ object MapGeo {
      * though a single point is a perfectly valid (zero-size) bounds - so
      * build that degenerate case by hand instead of going through Builder.
      */
-    private fun safeBounds(pts: List<LatLng>): LatLngBounds? = when {
-        pts.isEmpty() -> null
-        pts.size == 1 -> {
-            val p = pts[0]
-            LatLngBounds.from(p.latitude, p.longitude, p.latitude, p.longitude)
+    private fun safeBounds(pts: List<LatLng>): LatLngBounds? = runCatching {
+        when {
+            pts.isEmpty() -> null
+            pts.size == 1 -> {
+                val p = pts[0]
+                LatLngBounds.from(p.latitude, p.longitude, p.latitude, p.longitude)
+            }
+            else -> LatLngBounds.Builder().includes(pts).build()
         }
-        else -> LatLngBounds.Builder().includes(pts).build()
-    }
+    }.getOrNull()
 
     /** [lat,lon] pairs out of any geometry (Point / LineString / MultiLineString) -
      * unlike [Geo.lineLatLon], also handles the Point geometry structures use. */
@@ -205,10 +209,12 @@ object MapGeo {
         return pts.map { it.latitude to it.longitude }
     }
 
+    /** Bad JSON, a bad type value or a bad point is skipped, never thrown:
+     * a row that is already in the database must not crash the map. */
     private fun collectPoints(geometryJson: String, into: MutableList<LatLng>) {
-        val geom = runCatching { JsonParser.parseString(geometryJson).asJsonObject }.getOrNull() ?: return
+        val geom = runCatching { JsonParser.parseString(geometryJson) as? JsonObject }.getOrNull() ?: return
         val coords = geom.get("coordinates") as? JsonArray ?: return
-        when (geom.get("type")?.asString) {
+        when ((geom.get("type") as? JsonPrimitive)?.takeIf { it.isString }?.asString) {
             "Point" -> pair(coords)?.let(into::add)
             "LineString" -> coords.forEach { p -> pair(p as? JsonArray)?.let(into::add) }
             "MultiLineString" ->
@@ -218,8 +224,9 @@ object MapGeo {
         }
     }
 
+    /** Null for a non-number or an invalid lat/lon (GeoJSON is [lon, lat]). */
     private fun pair(a: JsonArray?): LatLng? {
-        if (a == null || a.size() < 2) return null
-        return LatLng(a[1].asDouble, a[0].asDouble) // GeoJSON is [lon, lat]
+        val (lat, lon) = Geo.position(a) ?: return null
+        return LatLng(lat, lon)
     }
 }

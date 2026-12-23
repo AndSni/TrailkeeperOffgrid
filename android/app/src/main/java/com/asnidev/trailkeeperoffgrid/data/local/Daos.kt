@@ -79,6 +79,9 @@ interface WorkLogDao {
     @Query("DELETE FROM work_logs WHERE id = :id") suspend fun deleteById(id: String)
 
     @Query("DELETE FROM work_logs WHERE projectId = :projectId") suspend fun deleteForProject(projectId: String)
+
+    @Query("UPDATE work_logs SET taskId = NULL, updatedAt = :ts WHERE taskId = :taskId")
+    suspend fun detachFromTask(taskId: String, ts: String)
 }
 
 @Dao
@@ -311,6 +314,9 @@ interface NotificationDao {
     suspend fun markAllRead(ts: String)
 
     @Query("DELETE FROM notifications") suspend fun clear()
+
+    @Query("DELETE FROM notifications WHERE subjectType = 'task' AND subjectId = :taskId")
+    suspend fun deleteForTask(taskId: String)
 }
 
 /** Whole-table reads for the Settings → Backup export. Import reuses each

@@ -118,6 +118,29 @@ fun ImportScreen(uri: Uri, onDone: () -> Unit) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    if (p.problem != null) {
+                        Text(p.problem, color = MaterialTheme.colorScheme.error)
+                        OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Close") }
+                        return@Column
+                    }
+                    Text("New items: ${p.added}", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Items that update an older copy on this phone: ${p.updated}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (p.kept > 0) {
+                        Text(
+                            "Items that stay as they are: ${p.kept}. The copy on this phone is the same or newer.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    if (p.scope == ShareBundle.Scope.PROJECT && p.projectExistsLocally) {
+                        Text(
+                            "This project is already on this phone. Its name and details do not change.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (p.needsProjectDecision) {
                         val projectName = p.project?.name ?: ""
                         Text(

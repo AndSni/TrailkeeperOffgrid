@@ -191,6 +191,8 @@ object LocalStore {
     suspend fun deleteTask(taskId: String) {
         db.withTransaction {
             db.messageDao().deleteForTask(taskId)
+            db.notificationDao().deleteForTask(taskId)
+            db.workLogDao().detachFromTask(taskId, nowIso())
             deleteTaskPhotoFiles(taskId)
             db.taskDao().deleteById(taskId)
         }
@@ -212,7 +214,7 @@ object LocalStore {
     /** Report folders are "report-<id>" in the same root, so a task id with
      * that prefix (from a crafted share) could reach a report's photos. */
     fun taskPhotoDir(taskId: String): File {
-        require(!taskId.startsWith("report-")) { "Bad task id" }
+        require(!taskId.startsWith("report-", ignoreCase = true)) { "Bad task id" }
         return photoSubdir(taskId)
     }
 
@@ -236,15 +238,20 @@ object LocalStore {
         }
     }
 
-    /** A `photosJson.url` value is just a plain string round-tripped through
-     * backup import (see [Backup.importWorkspace]) — a tampered backup could
-     * set it to any path. Reject anything that doesn't canonically resolve
-     * inside our own photos dir before reading or deleting it. */
-    fun isOwnedPhotoPath(path: String): Boolean =
-        runCatching {
-            val root = photosRoot().canonicalPath
-            File(path).canonicalPath.startsWith(root + File.separator)
-        }.getOrDefault(false)
+    /** The photo folder of task [taskId] (photos/<taskId>/), or null for an
+     * id that cannot be one folder there. Does not create the folder. */
+    fun taskPhotoFolder(taskId: String): File? =
+        if (taskId.startsWith("report-", ignoreCase = true)) null else photoFolderOrNull(taskId)
+
+    /** The photo folder of trail report [reportId] (photos/report-<id>/), or
+     * null for a bad id. Does not create the folder. */
+    fun reportPhotoFolder(reportId: String): File? = photoFolderOrNull("report-$reportId")
+
+    private fun photoFolderOrNull(name: String): File? = runCatching {
+        val root = File(appContext.getExternalFilesDir(null), "photos").canonicalFile
+        val dir = File(root, name)
+        dir.takeIf { name.isNotBlank() && it.canonicalFile.parentFile == root }
+    }.getOrNull()
 
     /** Move an already-compressed JPEG into the task's photo folder and
      * record it in `photos_json`. */
@@ -271,9 +278,14 @@ object LocalStore {
             val arr = JsonParser.parseString(t.photosJson.ifBlank { "[]" }).asJsonArray
             val kept = com.google.gson.JsonArray()
             arr.forEach { el ->
-                val o = el.asJsonObject
+                val o = el as? com.google.gson.JsonObject ?: return@forEach
                 if (o.get("id")?.asString == photoId) {
-                    o.get("url")?.asString?.let { if (isOwnedPhotoPath(it)) runCatching { File(it).delete() } }
+                    // Delete only a file inside this task's own folder.
+                    o.get("url")?.asString?.let { url ->
+                        runCatching {
+                            if (ShareImportRules.isInsideDir(url, taskPhotoDir(taskId))) File(url).delete()
+                        }
+                    }
                 } else {
                     kept.add(o)
                 }
@@ -300,9 +312,11 @@ object LocalStore {
                     JsonParser.parseString(t.photosJson.ifBlank { "[]" }).asJsonArray
                 }.getOrNull() ?: continue
                 if (arr.size() == 0) continue
+                // Delete only files inside this task's own folder.
+                val dir = taskPhotoFolder(t.id)
                 arr.forEach { el ->
-                    el.asJsonObject.get("url")?.asString?.let { path ->
-                        if (!isOwnedPhotoPath(path)) return@let
+                    (el as? com.google.gson.JsonObject)?.get("url")?.takeIf { it.isJsonPrimitive }?.asString?.let { path ->
+                        if (dir == null || !ShareImportRules.isInsideDir(path, dir)) return@let
                         val f = File(path)
                         if (f.exists()) { bytes += f.length(); if (f.delete()) files++ }
                     }
@@ -354,7 +368,8 @@ object LocalStore {
                 status = "open",
                 source = source,
                 lengthM = Geo.lineLengthM(points),
-                geometryJson = Geo.lineStringJson(points),
+                // Too many points make a row near the SQLite CursorWindow limit.
+                geometryJson = Geo.lineStringJson(Geo.decimate(points)),
                 createdAt = now,
                 updatedAt = now,
             )
@@ -573,9 +588,14 @@ object LocalStore {
             val arr = JsonParser.parseString(r.photosJson.ifBlank { "[]" }).asJsonArray
             val kept = com.google.gson.JsonArray()
             arr.forEach { el ->
-                val o = el.asJsonObject
+                val o = el as? com.google.gson.JsonObject ?: return@forEach
                 if (o.get("id")?.asString == photoId) {
-                    o.get("url")?.asString?.let { if (isOwnedPhotoPath(it)) runCatching { File(it).delete() } }
+                    // Delete only a file inside this report's own folder.
+                    o.get("url")?.asString?.let { url ->
+                        runCatching {
+                            if (ShareImportRules.isInsideDir(url, reportPhotoDir(reportId))) File(url).delete()
+                        }
+                    }
                 } else {
                     kept.add(o)
                 }
@@ -599,9 +619,11 @@ object LocalStore {
                     JsonParser.parseString(r.photosJson.ifBlank { "[]" }).asJsonArray
                 }.getOrNull() ?: continue
                 if (arr.size() == 0) continue
+                // Delete only files inside this report's own folder.
+                val dir = reportPhotoFolder(r.id)
                 arr.forEach { el ->
-                    el.asJsonObject.get("url")?.asString?.let { path ->
-                        if (!isOwnedPhotoPath(path)) return@let
+                    (el as? com.google.gson.JsonObject)?.get("url")?.takeIf { it.isJsonPrimitive }?.asString?.let { path ->
+                        if (dir == null || !ShareImportRules.isInsideDir(path, dir)) return@let
                         val f = File(path)
                         if (f.exists()) { bytes += f.length(); if (f.delete()) files++ }
                     }
@@ -818,7 +840,9 @@ object LocalStore {
         val id = newId()
         val pts = req.points.map { it.lat to it.lon }
         val lengthM = Geo.lineLengthM(pts)
-        val geometry = if (pts.size >= 2) Geo.lineStringJson(pts) else null
+        // The stored line has at most Geo.MAX_LINE_POINTS points (a larger row
+        // comes near the SQLite CursorWindow limit). The sidecar keeps all points.
+        val geometry = if (pts.size >= 2) Geo.lineStringJson(Geo.decimate(pts)) else null
         val now = nowIso()
         val entity = TrackEntity(
             id = id,

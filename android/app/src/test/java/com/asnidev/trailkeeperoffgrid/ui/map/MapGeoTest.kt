@@ -6,6 +6,7 @@ import com.asnidev.trailkeeperoffgrid.data.local.TrackEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -192,5 +193,25 @@ class MapGeoTest {
             radiusM = 10.0,
         )
         assertTrue(scope.structureIds.contains("near"))
+    }
+
+    @Test
+    fun `bounds and projectScope survive bad coordinates`() {
+        val bad = listOf(
+            """{"type":"Point","coordinates":[24.1,91]}""",
+            """{"type":"Point","coordinates":["x","y"]}""",
+            """{"type":"Point","coordinates":[null,1]}""",
+            """{"type":{"a":1},"coordinates":[1,2]}""",
+            """{"type":null,"coordinates":[1,2]}""",
+            """{"type":"LineString","coordinates":[[1,2],[1,"NaN"],[500,1]]}""",
+            "not json",
+            "[]",
+        )
+        val tasks = bad.mapIndexed { i, g -> pointTask(0.0, 0.0).copy(id = "t$i", geometryJson = g) }
+        val trails = bad.mapIndexed { i, g -> trail("tr$i", "p1", g) }
+        MapGeo.bounds(trails = trails, tasks = tasks)
+        val scope = MapGeo.projectScope("p1", trails, tasks, emptyList(), emptyList(), 50.0)
+        assertNotNull(scope.bounds) // the one valid point [1,2] of the LineString
+        assertNull(MapGeo.bounds(trails = emptyList(), tasks = tasks.take(5)))
     }
 }

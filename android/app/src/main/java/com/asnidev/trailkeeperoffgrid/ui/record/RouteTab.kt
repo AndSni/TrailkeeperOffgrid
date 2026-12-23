@@ -535,6 +535,7 @@ private fun ReportCard(
             )
             TaskPhotoStrip(
                 photosJson = r.photosJson,
+                photoDir = remember(r.id) { LocalStore.reportPhotoFolder(r.id) },
                 onUpload = { file -> scope.launch { LocalStore.addReportPhoto(r.id, file) } },
                 onDelete = { photoId -> scope.launch { LocalStore.deleteReportPhoto(r.id, photoId) } },
                 onOpen = { viewingPhoto = it },

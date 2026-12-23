@@ -1,5 +1,7 @@
 package com.asnidev.trailkeeperoffgrid.data.local
 
+import com.asnidev.trailkeeperoffgrid.data.Geo
+import com.asnidev.trailkeeperoffgrid.data.TextLimits
 import com.asnidev.trailkeeperoffgrid.model.InspectionDto
 import com.asnidev.trailkeeperoffgrid.model.InspectionFormDto
 import com.asnidev.trailkeeperoffgrid.model.JobTypeDto
@@ -227,108 +229,178 @@ fun NotificationDto.toEntity() =
 // old backup or share file does not contain is `null` even when the Kotlin
 // type is non-null (Kotlin defaults do not apply). Room then fails with an
 // NPE or a NOT NULL error. Each `sanitized(now)` below:
-//  - returns null for a row without its primary key (the caller drops it),
+//  - returns null for a row without its primary key, or with a primary key
+//    longer than TextLimits.MAX_ID_CHARS (the caller drops it),
 //  - replaces null in every non-null String column with "",
 //  - fills a missing createdAt / updatedAt with the same backfill rules as
 //    TrailkeeperDb.MIGRATION_4_5 (fallback: [now], the import time).
+//  - replaces a bad or too large geometryJson with null (Geo.checkedGeometry);
+//    the row stays.
+//  - cuts long text (TextLimits): ids, foreign keys and time stamps to 200
+//    chars, names and code-like values to 500, notes and bodies to 64 000; a
+//    too long JSON column becomes its empty value ("[]" or "{}").
+//  - returns null for a row whose text is larger than TextLimits.MAX_ROW_BYTES
+//    (`fitsRow`), so that no row comes near the 2 MB CursorWindow limit.
 // The helpers take `String?` on purpose: the null check then really runs,
 // although the declared property type is non-null.
 
 private fun nn(v: String?): String = v ?: ""
 
-private fun ts(v: String?, fallback: String): String = if (v.isNullOrEmpty()) fallback else v
+/** A time stamp: [fallback] when empty, cut to [TextLimits.MAX_ID_CHARS]. */
+private fun ts(v: String?, fallback: String): String =
+    TextLimits.cap(if (v.isNullOrEmpty()) fallback else v, TextLimits.MAX_ID_CHARS)
 
-private fun hasKey(v: String?): Boolean = !v.isNullOrEmpty()
+/** A nullable id, foreign key or time stamp, cut to [TextLimits.MAX_ID_CHARS]. */
+private fun idn(v: String?): String? = v?.let { TextLimits.cap(it, TextLimits.MAX_ID_CHARS) }
+
+/** A non-null foreign key: [nn], cut to [TextLimits.MAX_ID_CHARS]. */
+private fun fk(v: String?): String = TextLimits.cap(nn(v), TextLimits.MAX_ID_CHARS)
+
+/** A primary key must be present and not longer than [TextLimits.MAX_ID_CHARS].
+ * A cut key could collide with an other row or point to an other photo folder. */
+private fun hasKey(v: String?): Boolean = !v.isNullOrEmpty() && v.length <= TextLimits.MAX_ID_CHARS
+
+/** [nn], cut to [TextLimits.MAX_NAME_CHARS]: titles, names and code-like values. */
+private fun nm(v: String?): String = TextLimits.cap(nn(v), TextLimits.MAX_NAME_CHARS)
+
+/** A nullable code-like value, cut to [TextLimits.MAX_NAME_CHARS]. */
+private fun nmn(v: String?): String? = v?.let { TextLimits.cap(it, TextLimits.MAX_NAME_CHARS) }
+
+/** [nn], cut to [TextLimits.MAX_TEXT_CHARS]: descriptions, notes, bodies. */
+private fun tx(v: String?): String = TextLimits.cap(nn(v), TextLimits.MAX_TEXT_CHARS)
+
+/** A JSON list or object column: [empty] when missing or too long. */
+private fun js(v: String?, empty: String): String = TextLimits.capJsonColumn(v, empty)
+
+/** A task id with the report folder prefix could reach a report's photos. */
+private fun isReportPrefixed(id: String?): Boolean = id != null && id.startsWith("report-", ignoreCase = true)
+
+fun ProjectEntity.fitsRow() =
+    TextLimits.fitsRow(id, organisationId, name, description, activity, status, createdAt, updatedAt)
 
 fun ProjectEntity.sanitized(now: String): ProjectEntity? {
     if (!hasKey(id)) return null
     val created = ts(createdAt, now)
     return copy(
-        organisationId = nn(organisationId), name = nn(name), description = nn(description),
-        activity = nn(activity), status = nn(status),
+        organisationId = fk(organisationId), name = nm(name), description = tx(description),
+        activity = nm(activity), status = nm(status),
         createdAt = created, updatedAt = ts(updatedAt, created),
-    )
+    ).takeIf { it.fitsRow() }
 }
+
+fun TrailEntity.fitsRow() = TextLimits.fitsRow(
+    id, organisationId, projectId, name, activity, difficulty, status, source, geometryJson, createdAt, updatedAt,
+)
 
 fun TrailEntity.sanitized(now: String): TrailEntity? {
     if (!hasKey(id)) return null
     val created = ts(createdAt, now)
     return copy(
-        organisationId = nn(organisationId), name = nn(name), activity = nn(activity),
-        difficulty = nn(difficulty), status = nn(status), source = nn(source),
+        organisationId = fk(organisationId), projectId = idn(projectId), name = nm(name),
+        activity = nm(activity), difficulty = nm(difficulty), status = nm(status), source = nm(source),
+        geometryJson = Geo.checkedGeometry(geometryJson),
         createdAt = created, updatedAt = ts(updatedAt, created),
-    )
+    ).takeIf { it.fitsRow() }
 }
 
+fun TaskEntity.fitsRow() = TextLimits.fitsRow(
+    id, projectId, organisationId, title, description, taskType, priority, status, geometryJson,
+    nearestTrailId, assigneeIdsJson, photosJson, updatedAt, createdAt,
+)
+
 fun TaskEntity.sanitized(now: String): TaskEntity? {
-    if (!hasKey(id)) return null
+    if (!hasKey(id) || isReportPrefixed(id)) return null
     val created = ts(createdAt, ts(updatedAt, now))
     return copy(
-        projectId = nn(projectId), organisationId = nn(organisationId), title = nn(title),
-        description = nn(description), taskType = nn(taskType), priority = nn(priority),
-        status = nn(status), assigneeIdsJson = ts(assigneeIdsJson, "[]"),
-        photosJson = ts(photosJson, "[]"),
+        projectId = fk(projectId), organisationId = fk(organisationId), title = nm(title),
+        description = tx(description), taskType = nm(taskType), priority = nm(priority),
+        status = nm(status), nearestTrailId = idn(nearestTrailId), assigneeIdsJson = js(assigneeIdsJson, "[]"),
+        photosJson = TextLimits.capPhotosJson(if (photosJson.isNullOrEmpty()) "[]" else photosJson),
+        geometryJson = Geo.checkedGeometry(geometryJson),
         createdAt = created, updatedAt = ts(updatedAt, created),
-    )
+    ).takeIf { it.fitsRow() }
 }
+
+fun WorkLogEntity.fitsRow() =
+    TextLimits.fitsRow(id, projectId, taskId, trailId, userId, workedOn, note, updatedAt)
 
 fun WorkLogEntity.sanitized(now: String): WorkLogEntity? {
     if (!hasKey(id)) return null
     return copy(
-        projectId = nn(projectId), userId = nn(userId), workedOn = nn(workedOn), note = nn(note),
-        updatedAt = ts(updatedAt, now),
-    )
+        projectId = fk(projectId), taskId = idn(taskId), trailId = idn(trailId), userId = fk(userId),
+        workedOn = nm(workedOn), note = tx(note), updatedAt = ts(updatedAt, now),
+    ).takeIf { it.fitsRow() }
 }
 
 fun ProjectMemberEntity.sanitized(): ProjectMemberEntity? {
     if (!hasKey(projectId) || !hasKey(userId)) return null
-    return copy(email = nn(email), name = nn(name), projectRole = nn(projectRole))
+    return copy(email = nm(email), name = nm(name), projectRole = nm(projectRole))
 }
+
+fun MessageEntity.fitsRow() =
+    TextLimits.fitsRow(id, projectId, taskId, authorId, body, mentionedUserIdsJson, createdAt)
 
 fun MessageEntity.sanitized(now: String): MessageEntity? {
     if (!hasKey(id)) return null
     return copy(
-        projectId = nn(projectId), body = nn(body),
-        mentionedUserIdsJson = ts(mentionedUserIdsJson, "[]"), createdAt = ts(createdAt, now),
-    )
+        projectId = fk(projectId), taskId = idn(taskId), authorId = idn(authorId), body = tx(body),
+        mentionedUserIdsJson = js(mentionedUserIdsJson, "[]"), createdAt = ts(createdAt, now),
+    ).takeIf { it.fitsRow() }
 }
+
+fun NotificationEntity.fitsRow() =
+    TextLimits.fitsRow(id, type, subjectType, subjectId, projectId, actorId, body, createdAt, readAt)
 
 fun NotificationEntity.sanitized(now: String): NotificationEntity? {
     if (!hasKey(id)) return null
     return copy(
-        type = nn(type), subjectType = nn(subjectType), subjectId = nn(subjectId), body = nn(body),
-        createdAt = ts(createdAt, now),
-    )
+        type = nm(type), subjectType = nm(subjectType), subjectId = fk(subjectId), projectId = idn(projectId),
+        actorId = idn(actorId), body = tx(body), createdAt = ts(createdAt, now), readAt = idn(readAt),
+    ).takeIf { it.fitsRow() }
 }
 
 fun JobTypeEntity.sanitized(): JobTypeEntity? {
     if (!hasKey(id)) return null
     return copy(
-        activity = nn(activity), key = nn(key), label = nn(label), unit = ts(unit, "hours"),
-        color = nn(color), sortGroup = nn(sortGroup),
+        activity = nm(activity), key = nm(key), label = nm(label),
+        unit = TextLimits.cap(if (unit.isNullOrEmpty()) "hours" else unit, TextLimits.MAX_NAME_CHARS),
+        color = nm(color), sortGroup = nm(sortGroup),
     )
 }
+
+fun SegmentWorkEntity.fitsRow() = TextLimits.fitsRow(
+    id, projectId, jobTypeId, trailId, unit, quantitySource, startedAt, endedAt, equipmentJson, notes,
+    createdById, createdAt, updatedAt,
+)
 
 fun SegmentWorkEntity.sanitized(now: String): SegmentWorkEntity? {
     if (!hasKey(id)) return null
     val started = ts(startedAt, now)
     val created = ts(createdAt, started)
     return copy(
-        projectId = nn(projectId), unit = nn(unit), quantitySource = nn(quantitySource),
-        startedAt = started, equipmentJson = ts(equipmentJson, "[]"), notes = nn(notes),
+        projectId = fk(projectId), jobTypeId = idn(jobTypeId), trailId = idn(trailId), unit = nm(unit),
+        quantitySource = nm(quantitySource), startedAt = started, endedAt = idn(endedAt),
+        equipmentJson = js(equipmentJson, "[]"), notes = tx(notes), createdById = idn(createdById),
         createdAt = created, updatedAt = ts(updatedAt, created),
-    )
+    ).takeIf { it.fitsRow() }
 }
+
+fun StructureEntity.fitsRow() = TextLimits.fitsRow(
+    id, organisationId, projectId, name, structureType, status, geometryJson, nearestTrailId, material,
+    color, installedOn, notes, createdAt, updatedAt,
+)
 
 fun StructureEntity.sanitized(now: String): StructureEntity? {
     if (!hasKey(id)) return null
     val created = ts(createdAt, now)
     return copy(
-        organisationId = nn(organisationId), name = nn(name),
-        structureType = ts(structureType, "other"), status = nn(status), material = nn(material),
-        color = nn(color), notes = nn(notes),
+        organisationId = fk(organisationId), projectId = idn(projectId), name = nm(name),
+        structureType = TextLimits.cap(if (structureType.isNullOrEmpty()) "other" else structureType, TextLimits.MAX_NAME_CHARS),
+        status = nm(status), nearestTrailId = idn(nearestTrailId), material = nm(material),
+        color = nm(color), installedOn = idn(installedOn), notes = tx(notes),
+        geometryJson = Geo.checkedGeometry(geometryJson),
         createdAt = created, updatedAt = ts(updatedAt, created),
-    )
+    ).takeIf { it.fitsRow() }
 }
 
 /** The slug rule for a type key (same shape as `LocalStore.slugifyTypeKey` output). */
@@ -346,34 +418,57 @@ fun StructureTypeEntity.sanitized(): StructureTypeEntity? {
     return copy(sortOrder = sortOrder.coerceIn(0, MAX_TYPE_SORT_ORDER))
 }
 
+fun InspectionFormEntity.fitsRow() = TextLimits.fitsRow(id, name, targetType, fieldsJson)
+
 fun InspectionFormEntity.sanitized(): InspectionFormEntity? {
     if (!hasKey(id)) return null
-    return copy(name = nn(name), targetType = nn(targetType), fieldsJson = ts(fieldsJson, "[]"))
+    return copy(name = nm(name), targetType = nm(targetType), fieldsJson = js(fieldsJson, "[]"))
+        .takeIf { it.fitsRow() }
 }
+
+fun InspectionEntity.fitsRow() = TextLimits.fitsRow(
+    id, projectId, structureId, formId, inspectorId, inspectedOn, answersJson, risk, condition, notes,
+)
 
 fun InspectionEntity.sanitized(now: String): InspectionEntity? {
     if (!hasKey(id)) return null
     return copy(
-        projectId = nn(projectId), structureId = nn(structureId), inspectedOn = ts(inspectedOn, now),
-        answersJson = ts(answersJson, "{}"), notes = nn(notes),
-    )
+        projectId = fk(projectId), structureId = fk(structureId), formId = idn(formId),
+        inspectorId = idn(inspectorId), inspectedOn = ts(inspectedOn, now),
+        answersJson = js(answersJson, "{}"), risk = nmn(risk), condition = nmn(condition), notes = tx(notes),
+    ).takeIf { it.fitsRow() }
 }
+
+fun TrailReportEntity.fitsRow() = TextLimits.fitsRow(
+    id, organisationId, projectId, status, kind, severity, note, geometryJson, nearestTrailId, photosJson,
+    reportedById, createdAt, resolvedAt, updatedAt,
+)
 
 fun TrailReportEntity.sanitized(now: String): TrailReportEntity? {
     if (!hasKey(id)) return null
     val created = ts(createdAt, now)
+    val resolved = idn(resolvedAt)
     return copy(
-        organisationId = nn(organisationId), status = nn(status), kind = nn(kind),
-        severity = nn(severity), note = nn(note), photosJson = ts(photosJson, "[]"),
-        createdAt = created, updatedAt = ts(updatedAt, resolvedAt ?: created),
-    )
+        organisationId = fk(organisationId), projectId = idn(projectId), status = nm(status), kind = nm(kind),
+        severity = nm(severity), note = tx(note), nearestTrailId = idn(nearestTrailId),
+        photosJson = TextLimits.capPhotosJson(if (photosJson.isNullOrEmpty()) "[]" else photosJson),
+        geometryJson = Geo.checkedGeometry(geometryJson), reportedById = idn(reportedById),
+        createdAt = created, resolvedAt = resolved, updatedAt = ts(updatedAt, resolved ?: created),
+    ).takeIf { it.fitsRow() }
 }
+
+fun TrackEntity.fitsRow() = TextLimits.fitsRow(
+    id, projectId, name, activity, source, startedAt, endedAt, geometryJson, recordedById, createdAt, updatedAt,
+)
 
 fun TrackEntity.sanitized(now: String): TrackEntity? {
     if (!hasKey(id)) return null
-    val created = ts(createdAt, ts(startedAt, now))
+    val started = idn(startedAt)
+    val created = ts(createdAt, ts(started, now))
     return copy(
-        projectId = nn(projectId), name = nn(name), activity = nn(activity), source = nn(source),
+        projectId = fk(projectId), name = nm(name), activity = nm(activity), source = nm(source),
+        startedAt = started, endedAt = idn(endedAt), recordedById = idn(recordedById),
+        geometryJson = Geo.checkedGeometry(geometryJson),
         createdAt = created, updatedAt = ts(updatedAt, created),
-    )
+    ).takeIf { it.fitsRow() }
 }

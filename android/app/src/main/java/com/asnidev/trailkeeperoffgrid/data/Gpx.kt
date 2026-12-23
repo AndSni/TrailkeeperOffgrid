@@ -54,7 +54,15 @@ object Gpx {
 
     // ---- read --------------------------------------------------------
 
+    /** A GPX file that the app refuses. [message] is for the user. */
+    class RejectedException(message: String) : Exception(message)
+
+    /** True when the document has a DOCTYPE. GPX never needs one, and a
+     * DOCTYPE can declare entities that expand to a very large text. */
+    fun hasDoctype(xml: String): Boolean = xml.contains("<!DOCTYPE", ignoreCase = true)
+
     fun parse(xml: String): List<Segment> {
+        if (hasDoctype(xml)) throw RejectedException("This GPX file has a DOCTYPE. The app does not open such files.")
         val out = ArrayList<Segment>()
         val parser: XmlPullParser = Xml.newPullParser()
         parser.setInput(StringReader(xml))
@@ -64,8 +72,9 @@ object Gpx {
         var curKind: Kind? = null
         var pts = ArrayList<Pt>()
         var text = StringBuilder()
-        var pendingLat = 0.0
-        var pendingLon = 0.0
+        // Null when the point has a missing, non-numeric or invalid lat/lon.
+        var pendingLat: Double? = null
+        var pendingLon: Double? = null
         var pendingEle: Double? = null
         var pendingTime: String? = null
         var inPt = false
@@ -86,8 +95,11 @@ object Gpx {
                         "rte" -> { flush(); curKind = Kind.ROUTE }
                         "trkpt", "rtept" -> {
                             inPt = true
-                            pendingLat = parser.getAttributeValue(null, "lat")?.toDoubleOrNull() ?: 0.0
-                            pendingLon = parser.getAttributeValue(null, "lon")?.toDoubleOrNull() ?: 0.0
+                            val lat = parser.getAttributeValue(null, "lat")?.trim()?.toDoubleOrNull()
+                            val lon = parser.getAttributeValue(null, "lon")?.trim()?.toDoubleOrNull()
+                            val valid = lat != null && lon != null && Geo.isValidLatLon(lat, lon)
+                            pendingLat = if (valid) lat else null
+                            pendingLon = if (valid) lon else null
                             pendingEle = null; pendingTime = null
                         }
                     }
@@ -95,11 +107,15 @@ object Gpx {
                 XmlPullParser.TEXT -> text.append(parser.text)
                 XmlPullParser.END_TAG -> {
                     when (parser.name.lowercase()) {
-                        "name" -> if (curKind != null && !inPt && curName.isBlank()) curName = text.toString().trim()
-                        "ele" -> if (inPt) pendingEle = text.toString().trim().toDoubleOrNull()
+                        "name" -> if (curKind != null && !inPt && curName.isBlank()) {
+                            curName = TextLimits.cap(text.toString().trim(), TextLimits.MAX_GPX_NAME_CHARS)
+                        }
+                        "ele" -> if (inPt) pendingEle = text.toString().trim().toDoubleOrNull()?.takeIf { it.isFinite() }
                         "time" -> if (inPt) pendingTime = text.toString().trim().ifBlank { null }
                         "trkpt", "rtept" -> {
-                            pts.add(Pt(pendingLat, pendingLon, pendingEle, pendingTime))
+                            val lat = pendingLat
+                            val lon = pendingLon
+                            if (lat != null && lon != null) pts.add(Pt(lat, lon, pendingEle, pendingTime))
                             inPt = false
                         }
                         "trk", "rte" -> flush()

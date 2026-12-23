@@ -22,6 +22,7 @@ import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailReportEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailkeeperDb
 import com.asnidev.trailkeeperoffgrid.data.local.WorkLogEntity
+import com.asnidev.trailkeeperoffgrid.data.local.fitsRow
 import com.asnidev.trailkeeperoffgrid.data.local.sanitized
 import com.asnidev.trailkeeperoffgrid.model.TrackCreateRequest
 import com.asnidev.trailkeeperoffgrid.model.TrackPointDto
@@ -207,7 +208,13 @@ object Backup {
                 val now = Instant.now().toString()
                 val projects = json["projects"]?.let { list<ProjectEntity>(it).mapNotNull { r -> r.sanitized(now) } }
                 val trails = json["trails"]?.let { list<TrailEntity>(it).mapNotNull { r -> r.sanitized(now) } }
-                val tasks = json["tasks"]?.let { list<TaskEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                // Photo entries must point inside the item's own folder (see
+                // ShareImportRules.ownPhotos). Report folders are "report-<id>".
+                val tasks = json["tasks"]?.let {
+                    list<TaskEntity>(it).mapNotNull { r -> r.sanitized(now) }.mapNotNull { t ->
+                        t.copy(photosJson = ownPhotos(t.photosJson, photoRoot, t.id)).takeIf { r -> r.fitsRow() }
+                    }
+                }
                 val workLogs = json["work_logs"]?.let { list<WorkLogEntity>(it).mapNotNull { r -> r.sanitized(now) } }
                 val members = json["project_members"]?.let { list<ProjectMemberEntity>(it).mapNotNull { r -> r.sanitized() } }
                 val messages = json["messages"]?.let { list<MessageEntity>(it).mapNotNull { r -> r.sanitized(now) } }
@@ -218,7 +225,11 @@ object Backup {
                 val forms = json["inspection_forms"]?.let { list<InspectionFormEntity>(it).mapNotNull { r -> r.sanitized() } }
                 val inspections = json["inspections"]?.let { list<InspectionEntity>(it).mapNotNull { r -> r.sanitized(now) } }
                 val tracks = json["tracks"]?.let { list<TrackEntity>(it).mapNotNull { r -> r.sanitized(now) } }
-                val reports = json["trail_reports"]?.let { list<TrailReportEntity>(it).mapNotNull { r -> r.sanitized(now) } }
+                val reports = json["trail_reports"]?.let {
+                    list<TrailReportEntity>(it).mapNotNull { r -> r.sanitized(now) }.mapNotNull { r ->
+                        r.copy(photosJson = ownPhotos(r.photosJson, photoRoot, "report-" + r.id)).takeIf { x -> x.fitsRow() }
+                    }
+                }
                 val structureTypes = json["structure_types"]?.let {
                     list<StructureTypeEntity>(it).mapNotNull { r -> r.sanitized() }.distinctBy { r -> r.key }
                 }
@@ -266,6 +277,15 @@ object Backup {
                 runCatching { staging.deleteRecursively() }
             }
         }
+
+    /** [photosJson] with only the entries inside `photos/<dirName>/`; "[]"
+     * when [dirName] cannot be one folder below [photoRoot]. Capped again:
+     * Gson can escape a char to 6 chars, so the output can be longer. */
+    private fun ownPhotos(photosJson: String, photoRoot: File, dirName: String): String {
+        val dir = File(photoRoot, dirName)
+        val ok = runCatching { dir.canonicalFile.parentFile == photoRoot }.getOrDefault(false)
+        return if (ok) TextLimits.capPhotosJson(ShareImportRules.ownPhotos(photosJson, dir)) else "[]"
+    }
 
     // TypeToken.getParameterized, not Array<T>::class.java: the array-class
     // trick was found on-device to hand Gson a type it resolves to raw
@@ -337,9 +357,14 @@ object Backup {
     ): Result =
         withContext(Dispatchers.IO) {
             try {
-                val xml = context.contentResolver.openInputStream(src)?.use {
-                    it.readBytes().toString(Charsets.UTF_8)
-                } ?: return@withContext Result(false, "Couldn't open the file")
+                // A limited read: a very large file must not fill the memory.
+                val xml = try {
+                    context.contentResolver.openInputStream(src)?.use {
+                        ZipSafety.readBounded(it, MAX_GPX_BYTES, "the GPX file").toString(Charsets.UTF_8)
+                    } ?: return@withContext Result(false, "Couldn't open the file")
+                } catch (e: ZipSafety.LimitException) {
+                    return@withContext Result(false, "The GPX file is larger than 50 MB. The app cannot import it.")
+                }
                 val segments = Gpx.parse(xml)
                 if (segments.isEmpty()) return@withContext Result(false, "No <trk> or <rte> found")
 
@@ -373,11 +398,19 @@ object Backup {
                         }
                     }
                 }
+                if (tracks + trails == 0) {
+                    return@withContext Result(false, "The GPX file has no line with two or more valid points.")
+                }
                 Result(true, "Imported $tracks route(s) and $trails trail(s)")
+            } catch (e: OutOfMemoryError) {
+                Result(false, "The GPX file is too large to import on this phone.")
             } catch (e: Exception) {
                 Result(false, e.message ?: "GPX import failed")
             }
         }
+
+    /** The largest GPX file that [importGpx] reads. */
+    private const val MAX_GPX_BYTES = 50 * 1024 * 1024
 
     private fun safeName(name: String, fallback: String, taken: List<Pair<String, *>>): String {
         val base = name.trim().ifBlank { fallback }

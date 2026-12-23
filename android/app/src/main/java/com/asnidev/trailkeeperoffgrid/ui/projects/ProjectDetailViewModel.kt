@@ -144,15 +144,24 @@ class ProjectDetailViewModel(private val projectId: String) : ViewModel() {
     }
 
     fun setReportResolved(reportId: String, resolved: Boolean) {
-        viewModelScope.launch { runCatching { LocalStore.setReportResolved(reportId, resolved) } }
+        viewModelScope.launch {
+            runCatching { LocalStore.setReportResolved(reportId, resolved) }
+                .onFailure { e -> sync.update { it.copy(error = e.message ?: "Couldn't update the report") } }
+        }
     }
 
     fun deleteTrailReport(reportId: String) {
-        viewModelScope.launch { runCatching { LocalStore.deleteTrailReport(reportId) } }
+        viewModelScope.launch {
+            runCatching { LocalStore.deleteTrailReport(reportId) }
+                .onFailure { e -> sync.update { it.copy(error = e.message ?: "Couldn't delete the report") } }
+        }
     }
 
     fun deleteTrail(trailId: String) {
-        viewModelScope.launch { runCatching { LocalStore.deleteTrail(trailId) } }
+        viewModelScope.launch {
+            runCatching { LocalStore.deleteTrail(trailId) }
+                .onFailure { e -> sync.update { it.copy(error = e.message ?: "Couldn't delete the trail") } }
+        }
     }
 
     /** Manually attach/detach a trail that predates the `projectId` field
@@ -161,6 +170,16 @@ class ProjectDetailViewModel(private val projectId: String) : ViewModel() {
     fun setTrailProject(trailId: String, inThisProject: Boolean) {
         viewModelScope.launch {
             runCatching { LocalStore.setTrailProject(trailId, if (inThisProject) projectId else null) }
+                .onFailure { e -> sync.update { it.copy(error = e.message ?: "Couldn't update the trail") } }
+        }
+    }
+
+    /** Deletes a task with its photos, notes and reminders. [onDone] runs after success. */
+    fun deleteTask(taskId: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            runCatching { LocalStore.deleteTask(taskId) }
+                .onSuccess { onDone() }
+                .onFailure { e -> sync.update { it.copy(error = e.message ?: "Couldn't delete the task") } }
         }
     }
 

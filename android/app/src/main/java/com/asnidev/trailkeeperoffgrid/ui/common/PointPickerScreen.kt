@@ -28,6 +28,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.asnidev.trailkeeperoffgrid.data.Geo
 import com.asnidev.trailkeeperoffgrid.data.local.TrackEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
 import com.asnidev.trailkeeperoffgrid.location.freshLocation
@@ -73,7 +74,9 @@ fun PointPickerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    var point by remember { mutableStateOf(initial) }
+    // An old row can hold an out-of-range lat/lon: MapLibre throws on it.
+    val start = initial?.takeIf { Geo.isValidLatLon(it.first, it.second) }
+    var point by remember { mutableStateOf(start) }
     val styleHolder = remember { arrayOfNulls<Style>(1) }
     val pointHolder = remember { arrayOfNulls<Pair<Double, Double>>(1) }
     pointHolder[0] = point
@@ -86,9 +89,9 @@ fun PointPickerScreen(
             addOnDidFailLoadingMapListener { if (styleHolder[0] == null) mapUnavailable = true }
             getMapAsync { map ->
                 map.cameraPosition =
-                    if (initial != null) {
+                    if (start != null) {
                         CameraPosition.Builder()
-                            .target(LatLng(initial.first, initial.second))
+                            .target(LatLng(start.first, start.second))
                             .zoom(15.0)
                             .build()
                     } else {

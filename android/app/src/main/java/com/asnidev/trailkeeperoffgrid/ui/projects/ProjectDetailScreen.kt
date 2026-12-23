@@ -57,6 +57,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -106,6 +107,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.asnidev.trailkeeperoffgrid.data.Backup
 import com.asnidev.trailkeeperoffgrid.data.Gpx
+import com.asnidev.trailkeeperoffgrid.data.LocalStore
 import com.asnidev.trailkeeperoffgrid.data.ShareBundle
 import com.asnidev.trailkeeperoffgrid.data.local.StructureEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TaskEntity
@@ -210,6 +212,16 @@ fun ProjectDetailScreen(
     }
 
     val context = LocalContext.current
+
+    // The "Show on map" buttons: tell the user when the item has no valid
+    // location (no geometry, or a bad lat/lon from an old import).
+    fun showOnMap(json: String?) {
+        if (geomLatLon(json) == null) {
+            Toast.makeText(context, "This item has no valid location on the map.", Toast.LENGTH_LONG).show()
+        } else {
+            focusOnMap(json)
+        }
+    }
     val scope = rememberCoroutineScope()
     var hasLocation by remember {
         mutableStateOf(
@@ -429,7 +441,7 @@ fun ProjectDetailScreen(
                         task != null ->
                             TaskDetailBody(
                                 task = task,
-                                onShowOnMap = { focusOnMap(task.geometryJson); selected = null },
+                                onShowOnMap = { showOnMap(task.geometryJson); selected = null },
                                 onEdit = { editingTask = task; selected = null },
                                 onToggleDone = {
                                     vm.setStatus(task.id, if (task.status == "done") "open" else "done")
@@ -447,7 +459,7 @@ fun ProjectDetailScreen(
                             StructureDetailBody(
                                 structure = structure,
                                 inThisProject = structure.projectId == projectId,
-                                onShowOnMap = { focusOnMap(structure.geometryJson); selected = null },
+                                onShowOnMap = { showOnMap(structure.geometryJson); selected = null },
                                 onPatch = { structuresVm.patchStructure(structure.id, it) },
                                 onMove = { movingStructure = structure; selected = null },
                                 onToggleProject = {
@@ -467,7 +479,7 @@ fun ProjectDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { focusOnMap(trail.geometryJson); selected = null }) {
+                                OutlinedButton(onClick = { showOnMap(trail.geometryJson); selected = null }) {
                                     Text("Show on map")
                                 }
                                 OutlinedButton(onClick = { vm.setTrailProject(trail.id, !inThisProject) }) {
@@ -482,14 +494,14 @@ fun ProjectDetailScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            OutlinedButton(onClick = { focusOnMap(track.geometryJson); selected = null }) {
+                            OutlinedButton(onClick = { showOnMap(track.geometryJson); selected = null }) {
                                 Text("Show on map")
                             }
                         }
                         report != null ->
                             ReportDetailBody(
                                 report = report,
-                                onShowOnMap = { focusOnMap(report.geometryJson); selected = null },
+                                onShowOnMap = { showOnMap(report.geometryJson); selected = null },
                                 onToggleResolved = { vm.setReportResolved(report.id, report.resolvedAt == null) },
                                 onDelete = { vm.deleteTrailReport(report.id); selected = null },
                                 onUploadPhoto = { file -> vm.uploadReportPhoto(report.id, file) },
@@ -508,6 +520,12 @@ fun ProjectDetailScreen(
             onSave = { title, desc, priority ->
                 vm.editTask(t.id, title, desc, priority)
                 editingTask = null
+            },
+            onDelete = {
+                vm.deleteTask(t.id) {
+                    editingTask = null
+                    selected = null
+                }
             },
         )
     }
@@ -541,6 +559,7 @@ private fun TaskDetailBody(
     if (task.description.isNotBlank()) Text(task.description, style = MaterialTheme.typography.bodyMedium)
     TaskPhotoStrip(
         photosJson = task.photosJson,
+        photoDir = remember(task.id) { LocalStore.taskPhotoFolder(task.id) },
         onUpload = onUploadPhoto,
         onDelete = onDeletePhoto,
         onOpen = { viewingPhoto = it },
@@ -708,6 +727,7 @@ private fun ReportDetailBody(
     }
     TaskPhotoStrip(
         photosJson = report.photosJson,
+        photoDir = remember(report.id) { LocalStore.reportPhotoFolder(report.id) },
         onUpload = onUploadPhoto,
         onDelete = onDeletePhoto,
         onOpen = { viewingPhoto = it },
@@ -742,10 +762,12 @@ private fun EditTaskDialog(
     task: TaskEntity,
     onDismiss: () -> Unit,
     onSave: (String, String, String) -> Unit,
+    onDelete: () -> Unit,
 ) {
     var title by remember { mutableStateOf(task.title) }
     var desc by remember { mutableStateOf(task.description) }
     var priority by remember { mutableStateOf(task.priority) }
+    var confirmDelete by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Edit task") },
@@ -768,6 +790,10 @@ private fun EditTaskDialog(
                         FilterChip(selected = priority == p, onClick = { priority = p }, label = { Text(p) })
                     }
                 }
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = { confirmDelete = true },
+                ) { Text("Delete task") }
             }
         },
         confirmButton = {
@@ -777,6 +803,18 @@ private fun EditTaskDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete \"${task.title}\"?") },
+            text = { Text("Its photos and notes are deleted too. You cannot undo this.") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

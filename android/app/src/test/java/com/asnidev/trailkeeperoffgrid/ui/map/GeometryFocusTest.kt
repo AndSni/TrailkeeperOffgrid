@@ -36,4 +36,11 @@ class GeometryFocusTest {
         assertNull(geometryFocusPoint("""{"type":"LineString","coordinates":[]}"""))
         assertNull(geometryFocusPoint("""{"type":"GeometryCollection","geometries":[]}"""))
     }
+
+    @Test
+    fun outOfRangeLatLonGivesNull() {
+        assertNull(geometryFocusPoint("""{"type":"Point","coordinates":[24.1,91.0]}"""))
+        assertNull(geometryFocusPoint("""{"type":"Point","coordinates":[181.0,10.0]}"""))
+        assertNull(geometryFocusPoint("""{"type":"LineString","coordinates":[[0,0],[0,95],[0,0]]}"""))
+    }
 }

@@ -10,6 +10,7 @@ import com.asnidev.trailkeeperoffgrid.data.local.TaskEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrackEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
 import com.asnidev.trailkeeperoffgrid.data.local.TrailkeeperDb
+import com.asnidev.trailkeeperoffgrid.data.local.fitsRow
 import com.asnidev.trailkeeperoffgrid.data.local.sanitized
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
@@ -79,7 +80,7 @@ object ShareBundle {
 
         write(
             context, Scope.PROJECT, project.id, project.name, tables,
-            photoUrls = tasks.flatMap { photoUrls(it.photosJson) }.toSet(),
+            photoUrls = tasks.flatMap { photoUrls(it.id, it.photosJson) }.toSet(),
         )
     }
 
@@ -92,7 +93,7 @@ object ShareBundle {
         tables["tasks"] = pretty.toJson(listOf(task))
         if (project != null) tables["projects"] = pretty.toJson(listOf(project))
 
-        write(context, Scope.TASK, task.id, task.title, tables, photoUrls = photoUrls(task.photosJson).toSet())
+        write(context, Scope.TASK, task.id, task.title, tables, photoUrls = photoUrls(task.id, task.photosJson).toSet())
     }
 
     suspend fun exportRoute(context: Context, trackId: String): Result = withContext(Dispatchers.IO) {
@@ -142,14 +143,16 @@ object ShareBundle {
     }
 
     /** Extracts the `url` of every photo entry in a `photosJson` column
-     * (`[{id, caption, url}]`) that actually lives under our own photos/
-     * dir — mirrors [LocalStore.isOwnedPhotoPath]'s trust boundary. */
-    private fun photoUrls(photosJson: String): List<String> =
-        runCatching {
+     * (`[{id, caption, url}]`) that lives inside the task's own photo folder
+     * (photos/<taskId>/). A bad task id gives no urls. */
+    private fun photoUrls(taskId: String, photosJson: String): List<String> {
+        val dir = LocalStore.taskPhotoFolder(taskId) ?: return emptyList()
+        return runCatching {
             JsonParser.parseString(photosJson).asJsonArray
                 .mapNotNull { it.asJsonObject.get("url")?.asString }
-                .filter { LocalStore.isOwnedPhotoPath(it) }
+                .filter { ShareImportRules.isInsideDir(it, dir) }
         }.getOrDefault(emptyList())
+    }
 
     private fun safeFileName(scope: Scope, name: String): String {
         val base = name.trim().ifBlank { "share" }
@@ -220,6 +223,14 @@ object ShareBundle {
         val exportedBy: String,
         val project: ProjectEntity?,
         val projectExistsLocally: Boolean,
+        /** Rows that are new on this phone. */
+        val added: Int = 0,
+        /** Rows that are newer than the copy on this phone and replace it. */
+        val updated: Int = 0,
+        /** Rows whose copy on this phone is the same or newer. */
+        val kept: Int = 0,
+        /** Set when the file breaks a rule. The import is then not possible. */
+        val problem: String? = null,
     ) {
         val needsProjectDecision: Boolean
             get() = scope != Scope.PROJECT && project != null && !projectExistsLocally
@@ -237,9 +248,10 @@ object ShareBundle {
     /**
      * Streams the bundle with the limits of [ZipSafety]. With [staging] set,
      * photos go to that folder (zip-slip and size checks). With [staging]
-     * null (peek), only `manifest.json` and `data/projects.json` are read
-     * and photos are skipped. Returns null for a file that is not one of
-     * our bundles. Throws on a limit, I/O or zip error.
+     * null (peek), the manifest and the tables are read, and the read stops
+     * at the first photo (the export writes the photos last). Returns null
+     * for a file that is not one of our bundles. Throws on a limit, I/O or
+     * zip error.
      */
     private fun read(context: Context, src: Uri, staging: File?): Parsed? {
         val tables = HashMap<String, String>()
@@ -249,8 +261,8 @@ object ShareBundle {
                 val extractor = staging?.let { ZipSafety.Extractor(it) }
                 var entries = 0
                 var e = zip.nextEntry
-                // Peek needs nothing after the manifest and the project row.
-                while (e != null && !(staging == null && manifestJson != null && "projects" in tables)) {
+                // Peek does not read photos.
+                while (e != null && !(staging == null && e.name.startsWith("photos/"))) {
                     if (extractor != null) {
                         extractor.onEntry()
                     } else if (++entries > ZipSafety.MAX_ENTRIES) {
@@ -262,7 +274,7 @@ object ShareBundle {
                             ZipSafety.readBounded(zip, ZipSafety.MAX_MANIFEST_BYTES, name).toString(Charsets.UTF_8)
                         name.startsWith("data/") && name.endsWith(".json") -> {
                             val table = name.removePrefix("data/").removeSuffix(".json")
-                            if (table in TABLES && (staging != null || table == "projects")) {
+                            if (table in TABLES) {
                                 tables[table] = ZipSafety.readBounded(zip, ZipSafety.MAX_JSON_ENTRY_BYTES, name)
                                     .toString(Charsets.UTF_8)
                             }
@@ -301,19 +313,99 @@ object ShareBundle {
     // runCatching also catches OutOfMemoryError: a bad file shows "not a share file".
     private suspend fun peekInner(context: Context, src: Uri): Preview? = runCatching {
         val p = read(context, src, staging = null) ?: return null
-        val now = Instant.now().toString()
-        val project = p.tables["projects"]?.let {
-            list<ProjectEntity>(it).firstNotNullOfOrNull { r -> r.sanitized(now) }
-        }
+        val nowInstant = Instant.now()
+        val now = nowInstant.toString()
+        val project = embeddedProject(p, now)
         val existsLocally = project?.let { TrailkeeperDb.db.projectDao().getById(it.id) != null } ?: true
-        Preview(
+        val preview = Preview(
             scope = p.scope,
             primaryName = p.manifest["primaryName"] as? String ?: "",
             exportedBy = p.manifest["exportedBy"] as? String ?: "",
             project = project,
             projectExistsLocally = existsLocally,
         )
+        try {
+            val rows = scopedRows(p, now)
+            val counts = ShareImportRules.Counts()
+            plan(TrailkeeperDb.db, rows, nowInstant, counts)
+            preview.copy(added = counts.added, updated = counts.updated, kept = counts.kept)
+        } catch (e: ShareImportRules.RejectedException) {
+            preview.copy(problem = e.message)
+        }
     }.getOrNull()
+
+    /** The project row of the bundle. For a project share, only the row
+     * whose id is the manifest id. */
+    private fun embeddedProject(p: Parsed, now: String): ProjectEntity? {
+        val rows = p.tables["projects"]?.let { list<ProjectEntity>(it) } ?: return null
+        val primaryId = p.manifest["primaryId"] as? String
+        val candidates = if (p.scope == Scope.PROJECT) rows.filter { it.id == primaryId } else rows
+        return candidates.firstNotNullOfOrNull { it.sanitized(now) }
+    }
+
+    /** The rows of the bundle that the scope allows, sanitized. */
+    private class Scoped(
+        val tasks: List<TaskEntity>,
+        val tracks: List<TrackEntity>,
+        val trails: List<TrailEntity>,
+        val structures: List<StructureEntity>,
+    ) {
+        val isEmpty: Boolean
+            get() = tasks.isEmpty() && tracks.isEmpty() && trails.isEmpty() && structures.isEmpty()
+    }
+
+    /** Applies [ShareImportRules.scopeRows] to each table, then sanitizes.
+     * Throws [ShareImportRules.RejectedException]. */
+    private fun scopedRows(p: Parsed, now: String): Scoped {
+        val primaryId = p.manifest["primaryId"] as? String
+        fun json(table: String): String? = if (table in ShareImportRules.tablesFor(p.scope)) p.tables[table] else null
+        // Old share files can miss fields (Gson gives null): sanitize every
+        // row before use. See Mappers.kt `sanitized`.
+        val s = Scoped(
+            tasks = json("tasks")?.let { j ->
+                ShareImportRules.scopeRows(p.scope, "tasks", list<TaskEntity>(j), primaryId) { it.id }
+                    .mapNotNull { it.sanitized(now) }
+            }.orEmpty(),
+            tracks = json("tracks")?.let { j ->
+                ShareImportRules.scopeRows(p.scope, "tracks", list<TrackEntity>(j), primaryId) { it.id }
+                    .mapNotNull { it.sanitized(now) }
+            }.orEmpty(),
+            trails = json("trails")?.let { j ->
+                ShareImportRules.scopeRows(p.scope, "trails", list<TrailEntity>(j), primaryId) { it.id }
+                    .mapNotNull { it.sanitized(now) }
+            }.orEmpty(),
+            structures = json("structures")?.let { j ->
+                ShareImportRules.scopeRows(p.scope, "structures", list<StructureEntity>(j), primaryId) { it.id }
+                    .mapNotNull { it.sanitized(now) }
+            }.orEmpty(),
+        )
+        if (p.scope != Scope.PROJECT && s.isEmpty) {
+            throw ShareImportRules.RejectedException("The share file does not contain the shared item.")
+        }
+        return s
+    }
+
+    /** The rows to write (new rows and newer rows), with a future updatedAt
+     * clamped to [now]. Counts every decision in [counts]. */
+    private suspend fun plan(db: TrailkeeperDb, rows: Scoped, now: Instant, counts: ShareImportRules.Counts): Scoped {
+        suspend fun <T> pick(list: List<T>, id: (T) -> String, updatedAt: (T) -> String, local: suspend (String) -> String?): List<T> =
+            list.filter { r ->
+                val action = ShareImportRules.decide(updatedAt(r), local(id(r)), now)
+                counts.count(action)
+                action != ShareImportRules.Action.KEEP
+            }
+        fun clamp(v: String) = ShareImportRules.clampUpdatedAt(v, now)
+        return Scoped(
+            tasks = pick(rows.tasks, { it.id }, { it.updatedAt }) { db.taskDao().getById(it)?.updatedAt }
+                .map { it.copy(updatedAt = clamp(it.updatedAt)) },
+            tracks = pick(rows.tracks, { it.id }, { it.updatedAt }) { db.trackDao().getById(it)?.updatedAt }
+                .map { it.copy(updatedAt = clamp(it.updatedAt)) },
+            trails = pick(rows.trails, { it.id }, { it.updatedAt }) { db.trailDao().getById(it)?.updatedAt }
+                .map { it.copy(updatedAt = clamp(it.updatedAt)) },
+            structures = pick(rows.structures, { it.id }, { it.updatedAt }) { db.structureDao().getById(it)?.updatedAt }
+                .map { it.copy(updatedAt = clamp(it.updatedAt)) },
+        )
+    }
 
     /** Applies the bundle. [decision] is required exactly when a prior
      * [peek] reported [Preview.needsProjectDecision] — ignored otherwise. */
@@ -331,20 +423,22 @@ object ShareBundle {
                 if (!staging.mkdirs()) return@withContext Result(false, "Couldn't create a temporary folder")
                 val p = read(context, src, staging)
                     ?: return@withContext Result(false, "Not a Trailkeeper Offgrid share file")
-                // Old share files can miss fields (Gson gives null): sanitize
-                // every row before use. See Mappers.kt `sanitized`.
-                val now = Instant.now().toString()
-                val embeddedProject = p.tables["projects"]?.let {
-                    list<ProjectEntity>(it).firstNotNullOfOrNull { r -> r.sanitized(now) }
-                }
+                val nowInstant = Instant.now()
+                val now = nowInstant.toString()
+                val embeddedProject = embeddedProject(p, now)
                 val localProject = embeddedProject?.let { db.projectDao().getById(it.id) }
+                val scoped = scopedRows(p, now)
 
+                // The project row is written only when it is not on this phone.
                 val targetProjectId: String?
                 val importProjectRow: Boolean
                 when {
                     p.scope == Scope.PROJECT -> {
-                        targetProjectId = embeddedProject?.id
-                        importProjectRow = true
+                        if (embeddedProject == null) {
+                            return@withContext Result(false, "The share file does not contain the project.")
+                        }
+                        targetProjectId = embeddedProject.id
+                        importProjectRow = localProject == null
                     }
                     embeddedProject == null -> {
                         targetProjectId = null
@@ -352,7 +446,7 @@ object ShareBundle {
                     }
                     localProject != null -> {
                         targetProjectId = embeddedProject.id
-                        importProjectRow = true
+                        importProjectRow = false
                     }
                     decision is ProjectDecision.UseExisting -> {
                         targetProjectId = decision.projectId
@@ -365,40 +459,62 @@ object ShareBundle {
                     else -> return@withContext Result(false, "Choose a project first")
                 }
 
-                db.withTransaction {
-                    if (importProjectRow && embeddedProject != null) db.projectDao().upsert(embeddedProject)
-
-                    p.tables["tasks"]?.let { json ->
-                        val rows = list<TaskEntity>(json).mapNotNull { it.sanitized(now) }
-                        val fixed = targetProjectId?.let { pid -> rows.map { it.copy(projectId = pid) } } ?: rows
-                        db.taskDao().upsertAll(fixed)
+                val photoRoot = File(filesDir, "photos").canonicalFile
+                val counts = ShareImportRules.Counts()
+                val importedTaskIds = db.withTransaction {
+                    if (importProjectRow && embeddedProject != null) {
+                        db.projectDao().upsert(
+                            embeddedProject.copy(
+                                updatedAt = ShareImportRules.clampUpdatedAt(embeddedProject.updatedAt, nowInstant),
+                            ),
+                        )
                     }
-                    p.tables["tracks"]?.let { json ->
-                        val rows = list<TrackEntity>(json).mapNotNull { it.sanitized(now) }
-                        val fixed = targetProjectId?.let { pid -> rows.map { it.copy(projectId = pid) } } ?: rows
-                        db.trackDao().upsertAll(fixed)
+                    val w = plan(db, scoped, nowInstant, counts)
+                    val pid = targetProjectId
+                    // Keep only the photo entries inside the task's own folder.
+                    // UPDATE: keep the local photo entries too (merge).
+                    // Gson can escape a char to 6 chars, so the output of
+                    // ownPhotos is capped again. A row that is then too large
+                    // for the CursorWindow is skipped (fitsRow).
+                    val tasks = w.tasks.mapNotNull { t ->
+                        val own = if (ShareImportRules.isSafeDirName(t.id)) {
+                            TextLimits.capPhotosJson(ShareImportRules.ownPhotos(t.photosJson, File(photoRoot, t.id)))
+                        } else {
+                            "[]"
+                        }
+                        val local = db.taskDao().getById(t.id)
+                        val photos = if (local != null) ShareImportRules.mergePhotos(local.photosJson, own) else own
+                        val row = t.copy(projectId = pid ?: t.projectId, photosJson = photos)
+                        if (row.fitsRow()) {
+                            row
+                        } else {
+                            counts.skip(if (local != null) ShareImportRules.Action.UPDATE else ShareImportRules.Action.ADD)
+                            null
+                        }
                     }
-                    p.tables["trails"]?.let { json ->
-                        val rows = list<TrailEntity>(json).mapNotNull { it.sanitized(now) }
-                        val fixed = targetProjectId?.let { pid -> rows.map { it.copy(projectId = pid) } } ?: rows
-                        db.trailDao().upsertAll(fixed)
-                    }
-                    p.tables["structures"]?.let { json ->
-                        val rows = list<StructureEntity>(json).mapNotNull { it.sanitized(now) }
-                        val fixed = targetProjectId?.let { pid -> rows.map { it.copy(projectId = pid) } } ?: rows
-                        db.structureDao().upsertAll(fixed)
-                    }
+                    db.taskDao().upsertAll(tasks)
+                    db.trackDao().upsertAll(if (pid != null) w.tracks.map { it.copy(projectId = pid) } else w.tracks)
+                    db.trailDao().upsertAll(if (pid != null) w.trails.map { it.copy(projectId = pid) } else w.trails)
+                    db.structureDao().upsertAll(
+                        if (pid != null) w.structures.map { it.copy(projectId = pid) } else w.structures,
+                    )
                     // The share's own type rows are not copied (they could reorder
                     // or flood the user's list). The repair adds only the types
                     // that the imported structures use, at the end of the list.
                     StructureTypeRepair.ensure(db)
+                    tasks.map { it.id }
                 }
 
-                // The DB is committed. Move the staged photos into photos/.
+                // The DB is committed. Move only the staged photos of the
+                // imported tasks (photos/<taskId>/...) into photos/.
                 // Merge: a file that already exists there is never overwritten.
-                val photoRoot = File(filesDir, "photos").canonicalFile
                 try {
-                    ZipSafety.moveTree(staging, photoRoot, overwrite = false)
+                    for (id in importedTaskIds) {
+                        if (!ShareImportRules.isSafeDirName(id)) continue
+                        val dir = File(staging, id).canonicalFile
+                        if (dir.parentFile != staging || !dir.isDirectory) continue
+                        ZipSafety.moveTree(dir, File(photoRoot, id), overwrite = false)
+                    }
                 } catch (e: Exception) {
                     return@withContext Result(
                         false,
@@ -406,9 +522,12 @@ object ShareBundle {
                     )
                 }
 
-                Result(true, describeImport(p.scope, p.tables))
+                val projectKept = p.scope == Scope.PROJECT && !importProjectRow
+                Result(true, ShareImportRules.describe(p.scope, counts, projectKept))
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ShareImportRules.RejectedException) {
+                Result(false, e.message ?: "Import failed")
             } catch (e: OutOfMemoryError) {
                 Result(false, "The share file is too large to import on this phone")
             } catch (e: Throwable) {
@@ -417,18 +536,6 @@ object ShareBundle {
                 runCatching { staging.deleteRecursively() }
             }
         }
-
-    private fun describeImport(scope: Scope, tables: Map<String, String>): String {
-        fun count(key: String) = tables[key]?.let { list<Any>(it).size } ?: 0
-        return when (scope) {
-            Scope.PROJECT -> "Project imported: ${count("tasks")} task(s), ${count("trails")} trail(s), " +
-                "${count("structures")} structure(s), ${count("tracks")} route(s)."
-            Scope.TASK -> "Task imported."
-            Scope.ROUTE -> "Route imported."
-            Scope.TRAIL -> "Trail imported."
-            Scope.STRUCTURE -> "Structure imported."
-        }
-    }
 
     // Array<T>::class.java for a reified T (the same trick Backup.kt uses)
     // was observed on-device to hand Gson a type it resolves to raw

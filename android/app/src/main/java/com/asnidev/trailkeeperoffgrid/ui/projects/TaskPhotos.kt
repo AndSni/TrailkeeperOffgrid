@@ -56,6 +56,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.asnidev.trailkeeperoffgrid.data.ImageCompress
 import com.asnidev.trailkeeperoffgrid.data.LocalStore
+import com.asnidev.trailkeeperoffgrid.data.ShareImportRules
 import com.asnidev.trailkeeperoffgrid.data.local.TaskEntity
 import com.google.gson.JsonParser
 import java.io.File
@@ -67,14 +68,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 data class TaskPhotoRef(val id: String = "", val caption: String = "", val url: String = "")
 
 /** Parses `photosJson` and drops any entry whose `url` doesn't resolve inside
- * our own photos dir — a restored backup is untrusted input (see
- * [LocalStore.isOwnedPhotoPath]), and both the strip and the full-screen
- * viewer read `url` straight off the filesystem.
+ * [photoDir], the item's own photo folder — a restored backup is untrusted
+ * input, and both the strip and the full-screen viewer read `url` straight
+ * off the filesystem. A null [photoDir] (bad item id) keeps no entry.
  *
  * Parsed by hand, not with Gson reflection: the code never constructs
  * [TaskPhotoRef] directly, so R8 removed the class from the release build
  * and every non-empty list crashed with a ClassCastException. */
-fun parseTaskPhotos(json: String): List<TaskPhotoRef> =
+fun parseTaskPhotos(json: String, photoDir: File?): List<TaskPhotoRef> =
     runCatching {
         JsonParser.parseString(json.ifBlank { "[]" }).asJsonArray.mapNotNull { el ->
             val o = if (el.isJsonObject) el.asJsonObject else return@mapNotNull null
@@ -83,7 +84,7 @@ fun parseTaskPhotos(json: String): List<TaskPhotoRef> =
             TaskPhotoRef(id = str("id"), caption = str("caption"), url = str("url"))
         }
     }.getOrDefault(emptyList())
-        .filter { it.id.isNotEmpty() && LocalStore.isOwnedPhotoPath(it.url) }
+        .filter { it.id.isNotEmpty() && photoDir != null && ShareImportRules.isInsideDir(it.url, photoDir) }
 
 /** Camera + gallery + compress, shared by the photo strip and the new-task
  * dialog. [onFile] gets a compressed JPEG in `cacheDir`. The raw camera file
@@ -171,15 +172,18 @@ fun deleteCacheFile(context: Context, f: File) {
 
 /** A photo strip for anything that carries a `photosJson` column of
  * `[{id, caption, url}]` — tasks and trail-condition reports share the
- * shape, so this doesn't take a [TaskEntity] directly. */
+ * shape, so this doesn't take a [TaskEntity] directly. [photoDir] is the
+ * item's own folder ([LocalStore.taskPhotoFolder] or
+ * [LocalStore.reportPhotoFolder]); only photos inside it show. */
 @Composable
 fun TaskPhotoStrip(
     photosJson: String,
+    photoDir: File?,
     onUpload: (java.io.File) -> Unit,
     onDelete: (photoId: String) -> Unit,
     onOpen: (url: String) -> Unit,
 ) {
-    val photos = remember(photosJson) { parseTaskPhotos(photosJson) }
+    val photos = remember(photosJson, photoDir) { parseTaskPhotos(photosJson, photoDir) }
     var pendingDelete by remember { mutableStateOf<TaskPhotoRef?>(null) }
     var showAddChooser by remember { mutableStateOf(false) }
 

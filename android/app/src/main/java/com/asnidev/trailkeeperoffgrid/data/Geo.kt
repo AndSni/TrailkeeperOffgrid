@@ -2,7 +2,10 @@ package com.asnidev.trailkeeperoffgrid.data
 
 import com.asnidev.trailkeeperoffgrid.data.local.TrailEntity
 import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -85,6 +88,101 @@ object Geo {
         return abs(s) / 2.0
     }
 
+    /** True for a finite latitude in -90..90 and a finite longitude in -180..180. */
+    fun isValidLatLon(lat: Double, lon: Double): Boolean =
+        lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0
+
+    /** Largest `geometryJson` (in characters) that an import keeps. A larger
+     * row comes near the 2 MB SQLite CursorWindow limit and crashes Room. */
+    const val MAX_GEOMETRY_CHARS = 1_000_000
+
+    /** Most points in a LineString that the app stores in a row. */
+    const val MAX_LINE_POINTS = 20_000
+
+    /**
+     * Checks an imported GeoJSON geometry. Returns a clean copy for a valid
+     * Point, LineString or MultiLineString with valid coordinates. The copy
+     * has only `type` and `coordinates`, and each position is rebuilt from
+     * numbers only: lon, lat and an optional finite elevation (other elements
+     * are dropped). The output is pure ASCII. Returns null for anything else:
+     * bad JSON, an other type, a bad coordinate, or an input or output longer
+     * than [MAX_GEOMETRY_CHARS].
+     */
+    fun checkedGeometry(geometryJson: String?): String? {
+        if (geometryJson == null || geometryJson.length > MAX_GEOMETRY_CHARS) return null
+        return runCatching {
+            val geom = JsonParser.parseString(geometryJson) as? JsonObject ?: return null
+            val type = (geom.get("type") as? JsonPrimitive)?.takeIf { it.isString }?.asString ?: return null
+            val coords = geom.get("coordinates") as? JsonArray ?: return null
+            val clean: JsonArray = when (type) {
+                "Point" -> cleanPosition(coords)
+                "LineString" -> cleanLine(coords)
+                "MultiLineString" -> if (coords.size() > 0) {
+                    JsonArray().apply { for (l in coords) add(cleanLine(l as? JsonArray ?: return null) ?: return null) }
+                } else {
+                    null
+                }
+                else -> null
+            } ?: return null
+            JsonObject().apply {
+                addProperty("type", type)
+                add("coordinates", clean)
+            }.toString().takeIf { it.length <= MAX_GEOMETRY_CHARS }
+        }.getOrNull()
+    }
+
+    /** A copy of a line with at least 2 valid positions, or null. */
+    private fun cleanLine(a: JsonArray): JsonArray? {
+        if (a.size() < 2) return null
+        return JsonArray().apply { for (p in a) add(cleanPosition(p) ?: return null) }
+    }
+
+    /** `[lon, lat]` or `[lon, lat, ele]` rebuilt from numbers, or null for a
+     * bad position. A non-number or non-finite elevation is dropped. */
+    private fun cleanPosition(el: JsonElement?): JsonArray? {
+        val (lat, lon) = position(el) ?: return null
+        val out = JsonArray()
+        out.add(lon)
+        out.add(lat)
+        val ele = (el as JsonArray).takeIf { it.size() >= 3 }?.let { number(it[2]) }
+        if (ele != null && ele.isFinite()) out.add(ele)
+        return out
+    }
+
+    /** [lat, lon] of one GeoJSON position (`[lon, lat, ...]`), or null if the
+     * value is not an array of numbers or the lat/lon is not valid. */
+    fun position(el: JsonElement?): Pair<Double, Double>? {
+        val a = el as? JsonArray ?: return null
+        if (a.size() < 2) return null
+        val lon = number(a[0]) ?: return null
+        val lat = number(a[1]) ?: return null
+        return if (isValidLatLon(lat, lon)) lat to lon else null
+    }
+
+    private fun number(el: JsonElement?): Double? {
+        val p = el as? JsonPrimitive ?: return null
+        if (!p.isNumber) return null
+        return runCatching { p.asDouble }.getOrNull()
+    }
+
+    /**
+     * At most [max] points: the first point, the last point and every n-th
+     * point between them. A shorter list comes back unchanged.
+     */
+    fun <T> decimate(points: List<T>, max: Int = MAX_LINE_POINTS): List<T> {
+        require(max >= 2) { "max must be 2 or more" }
+        if (points.size <= max) return points
+        val step = Math.ceil((points.size - 1).toDouble() / (max - 1)).toInt()
+        val out = ArrayList<T>(max)
+        var i = 0
+        while (i < points.size - 1) {
+            out.add(points[i])
+            i += step
+        }
+        out.add(points.last())
+        return out
+    }
+
     /** GeoJSON Point string for a lat/lon. */
     fun pointJson(lat: Double, lon: Double): String =
         """{"type":"Point","coordinates":[$lon,$lat]}"""
@@ -157,18 +255,15 @@ object Geo {
 
     /** Pull [lat,lon] pairs out of a GeoJSON LineString / MultiLineString string. */
     private fun parseLineLatLon(geometryJson: String): List<Pair<Double, Double>> {
-        val geom = runCatching { JsonParser.parseString(geometryJson).asJsonObject }.getOrNull()
+        val geom = runCatching { JsonParser.parseString(geometryJson) as? JsonObject }.getOrNull()
             ?: return emptyList()
         val coords = geom.get("coordinates") as? JsonArray ?: return emptyList()
         val out = ArrayList<Pair<Double, Double>>()
-        when (geom.get("type")?.asString) {
-            "LineString" -> coords.forEach { p ->
-                (p as? JsonArray)?.let { if (it.size() >= 2) out.add(it[1].asDouble to it[0].asDouble) }
-            }
+        // A bad point (not a number, out of range) is skipped, never thrown.
+        when ((geom.get("type") as? JsonPrimitive)?.takeIf { it.isString }?.asString) {
+            "LineString" -> coords.forEach { p -> position(p)?.let(out::add) }
             "MultiLineString" -> coords.forEach { line ->
-                (line as? JsonArray)?.forEach { p ->
-                    (p as? JsonArray)?.let { if (it.size() >= 2) out.add(it[1].asDouble to it[0].asDouble) }
-                }
+                (line as? JsonArray)?.forEach { p -> position(p)?.let(out::add) }
             }
         }
         return out
