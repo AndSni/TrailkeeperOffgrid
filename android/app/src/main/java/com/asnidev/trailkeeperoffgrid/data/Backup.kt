@@ -367,6 +367,7 @@ object Backup {
                 }
                 val segments = Gpx.parse(xml)
                 if (segments.isEmpty()) return@withContext Result(false, "No <trk> or <rte> found")
+                if (segments.size > Gpx.MAX_SEGMENTS) return@withContext Result(false, Gpx.TOO_MANY_SEGMENTS_MESSAGE)
 
                 var tracks = 0
                 var trails = 0

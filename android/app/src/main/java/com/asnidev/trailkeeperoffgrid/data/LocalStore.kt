@@ -221,11 +221,10 @@ object LocalStore {
     /** A folder directly inside [photosRoot]. Task and report ids can come
      * from a restored backup or a shared bundle, so an id such as ".." or
      * "a/../.." must not point outside the photos folder (a task delete
-     * would then delete that folder recursively). */
+     * would then delete that folder recursively). An id such as
+     * "x/../<otherId>" must not reach an other item's folder. */
     private fun photoSubdir(name: String): File {
-        val root = photosRoot().canonicalFile
-        val dir = File(root, name)
-        require(name.isNotBlank() && dir.canonicalFile.parentFile == root) { "Bad photo folder name" }
+        val dir = requireNotNull(ZipSafety.directChild(photosRoot(), name)) { "Bad photo folder name" }
         return dir.apply { mkdirs() }
     }
 
@@ -247,19 +246,18 @@ object LocalStore {
      * null for a bad id. Does not create the folder. */
     fun reportPhotoFolder(reportId: String): File? = photoFolderOrNull("report-$reportId")
 
-    private fun photoFolderOrNull(name: String): File? = runCatching {
-        val root = File(appContext.getExternalFilesDir(null), "photos").canonicalFile
-        val dir = File(root, name)
-        dir.takeIf { name.isNotBlank() && it.canonicalFile.parentFile == root }
-    }.getOrNull()
+    private fun photoFolderOrNull(name: String): File? =
+        ZipSafety.directChild(File(appContext.getExternalFilesDir(null), "photos"), name)
 
     /** Move an already-compressed JPEG into the task's photo folder and
      * record it in `photos_json`. */
     suspend fun addTaskPhoto(taskId: String, jpeg: File, caption: String = ""): Unit =
         withContext(Dispatchers.IO) {
             val t = db.taskDao().getById(taskId) ?: return@withContext
+            // A bad id (an old row from before the key check) gets no photo.
+            val dir = runCatching { taskPhotoDir(taskId) }.getOrNull() ?: return@withContext
             val photoId = newId()
-            val dest = File(taskPhotoDir(taskId), "$photoId.jpg")
+            val dest = File(dir, "$photoId.jpg")
             jpeg.copyTo(dest, overwrite = true)
             deleteIfInCache(jpeg)
             val arr = JsonParser.parseString(t.photosJson.ifBlank { "[]" }).asJsonArray
@@ -568,8 +566,10 @@ object LocalStore {
     suspend fun addReportPhoto(reportId: String, jpeg: File, caption: String = ""): Unit =
         withContext(Dispatchers.IO) {
             val r = db.trailReportDao().getById(reportId) ?: return@withContext
+            // A bad id (an old row from before the key check) gets no photo.
+            val dir = runCatching { reportPhotoDir(reportId) }.getOrNull() ?: return@withContext
             val photoId = newId()
-            val dest = File(reportPhotoDir(reportId), "$photoId.jpg")
+            val dest = File(dir, "$photoId.jpg")
             jpeg.copyTo(dest, overwrite = true)
             deleteIfInCache(jpeg)
             val arr = JsonParser.parseString(r.photosJson.ifBlank { "[]" }).asJsonArray
@@ -850,8 +850,9 @@ object LocalStore {
             name = req.name.trim().ifBlank { "Route" },
             activity = req.activity,
             source = "recorded",
-            startedAt = req.startedAt,
-            endedAt = req.endedAt,
+            // A GPX import fills these from point times: keep the row small.
+            startedAt = req.startedAt?.let { TextLimits.cap(it, TextLimits.MAX_ID_CHARS) },
+            endedAt = req.endedAt?.let { TextLimits.cap(it, TextLimits.MAX_ID_CHARS) },
             movingSeconds = req.movingSeconds,
             lengthM = lengthM,
             pointCount = pts.size,
@@ -890,9 +891,10 @@ object LocalStore {
     /** The sidecar file `tracks/<id>.json`, or null if [id] would point
      * outside the tracks folder (an imported id such as "../photos/x"). */
     private fun trackFile(id: String): File? = runCatching {
-        val dir = File(appContext.getExternalFilesDir(null), "tracks").apply { mkdirs() }.canonicalFile
-        val f = File(dir, "$id.json")
-        f.takeIf { id.isNotBlank() && it.canonicalFile.parentFile == dir }
+        // A bad id ("x/../<otherId>") must not reach an other route's sidecar.
+        if (!ZipSafety.isSafePathSegment(id)) return@runCatching null
+        val dir = File(appContext.getExternalFilesDir(null), "tracks").apply { mkdirs() }
+        ZipSafety.directChild(dir, "$id.json")
     }.getOrNull()
 
     /** The full recorded point list for a track (lat/lon/ele/time), read from

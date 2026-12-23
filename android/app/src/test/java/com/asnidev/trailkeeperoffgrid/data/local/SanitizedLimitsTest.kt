@@ -93,4 +93,23 @@ class SanitizedLimitsTest {
         assertNull(t.sanitized(now))
         assertNotNull(task("a", description = desc, photosJson = photos).sanitized(now))
     }
+
+    @Test
+    fun `a primary key that is not one path segment drops the row`() {
+        val bad = listOf(
+            "x/../victim", "a/../report-abc", "a\\b", "..", ".", "a\u0000b", "a\nb", "a\u007Fb", "/abs",
+        )
+        for (id in bad) {
+            assertNull(id, task(id).sanitized(now))
+            val track = TrackEntity(
+                id = id, projectId = "p", name = "n", activity = "mtb", source = "gpx", startedAt = null,
+                endedAt = null, movingSeconds = 0, lengthM = 0.0, pointCount = 0, geometryJson = null,
+                recordedById = null,
+            )
+            assertNull(id, track.sanitized(now))
+            assertNull(id, ProjectEntity(id, "o", "n", "d", "mtb", "active").sanitized(now))
+            assertNull(id, ProjectMemberEntity("p", id, "", "", "").sanitized())
+        }
+        assertNotNull(task("3f2a-uuid_like.id").sanitized(now))
+    }
 }

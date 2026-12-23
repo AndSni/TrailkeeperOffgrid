@@ -145,4 +145,27 @@ class ZipSafetyTest {
         ZipSafety.deleteStaleStaging(cache)
         assertEquals(listOf("shares"), cache.list()!!.toList())
     }
+
+    @Test
+    fun `isSafePathSegment refuses separators, dots and control chars`() {
+        for (bad in listOf(null, "", ".", "..", "a/b", "a\\b", "x/../y", "a\u0000", "a\tb", "\u0085")) {
+            assertFalse(bad.toString(), ZipSafety.isSafePathSegment(bad))
+        }
+        for (ok in listOf("abc", "report-1", "a.b", "...", "id_with-dash")) {
+            assertTrue(ok, ZipSafety.isSafePathSegment(ok))
+        }
+    }
+
+    @Test
+    fun `directChild refuses a name that resolves to an other item`() {
+        val root = File(tmp, "photos").apply { mkdirs() }
+        File(root, "victim").mkdirs()
+        assertNull(ZipSafety.directChild(root, "x/../victim"))
+        assertNull(ZipSafety.directChild(root, "a/../report-1"))
+        assertNull(ZipSafety.directChild(root, ".."))
+        assertNull(ZipSafety.directChild(root, "  "))
+        assertNull(ZipSafety.directChild(root, "x/../victim.json"))
+        assertEquals(File(root.canonicalFile, "victim"), ZipSafety.directChild(root, "victim"))
+        assertEquals(File(root.canonicalFile, "t1.json"), ZipSafety.directChild(root, "t1.json"))
+    }
 }

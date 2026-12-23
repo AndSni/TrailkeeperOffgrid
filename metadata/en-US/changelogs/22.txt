@@ -1,0 +1,1 @@
+Fixes: bad GPS points in imported files no longer crash the map. Very large GPX files and shared files are reduced or refused safely. A shared task, trail or structure now adds only that item, and the newer copy wins. Tasks can now be deleted. Errors are shown instead of lost.

@@ -2,6 +2,7 @@ package com.asnidev.trailkeeperoffgrid.data.local
 
 import com.asnidev.trailkeeperoffgrid.data.Geo
 import com.asnidev.trailkeeperoffgrid.data.TextLimits
+import com.asnidev.trailkeeperoffgrid.data.ZipSafety
 import com.asnidev.trailkeeperoffgrid.model.InspectionDto
 import com.asnidev.trailkeeperoffgrid.model.InspectionFormDto
 import com.asnidev.trailkeeperoffgrid.model.JobTypeDto
@@ -257,8 +258,11 @@ private fun idn(v: String?): String? = v?.let { TextLimits.cap(it, TextLimits.MA
 private fun fk(v: String?): String = TextLimits.cap(nn(v), TextLimits.MAX_ID_CHARS)
 
 /** A primary key must be present and not longer than [TextLimits.MAX_ID_CHARS].
- * A cut key could collide with an other row or point to an other photo folder. */
-private fun hasKey(v: String?): Boolean = !v.isNullOrEmpty() && v.length <= TextLimits.MAX_ID_CHARS
+ * A cut key could collide with an other row or point to an other photo folder.
+ * Keys become folder and file names, so a key must also be one safe path
+ * segment (no '/', '\\', NUL or control char, not "." or ".."). */
+private fun hasKey(v: String?): Boolean =
+    !v.isNullOrEmpty() && v.length <= TextLimits.MAX_ID_CHARS && ZipSafety.isSafePathSegment(v)
 
 /** [nn], cut to [TextLimits.MAX_NAME_CHARS]: titles, names and code-like values. */
 private fun nm(v: String?): String = TextLimits.cap(nn(v), TextLimits.MAX_NAME_CHARS)

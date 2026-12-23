@@ -32,8 +32,8 @@ android {
         targetSdk = 36
         // Keep a literal number here: F-Droid's update check and
         // .github/workflows/release.yml read it with a regex.
-        versionCode = 21
-        versionName = "0.3.13"
+        versionCode = 22
+        versionName = "0.3.14"
         // No API base URLs: Trailkeeper Offgrid has no backend. The only
         // network use is the optional map-region download and update check
         // (see docs/BLUEPRINT.md sec 5 / 7.6), which use absolute URLs.

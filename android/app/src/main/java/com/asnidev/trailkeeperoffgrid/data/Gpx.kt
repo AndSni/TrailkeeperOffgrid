@@ -3,6 +3,9 @@ package com.asnidev.trailkeeperoffgrid.data
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.StringReader
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
 
 /**
  * A tiny GPX 1.1 reader/writer. GPX is the lingua franca for handing a route
@@ -61,6 +64,23 @@ object Gpx {
      * DOCTYPE can declare entities that expand to a very large text. */
     fun hasDoctype(xml: String): Boolean = xml.contains("<!DOCTYPE", ignoreCase = true)
 
+    /** The most tracks and routes that one GPX import accepts. Each one
+     * becomes a database row and a sidecar file. */
+    const val MAX_SEGMENTS = 500
+
+    const val TOO_MANY_SEGMENTS_MESSAGE = "This GPX file has more than $MAX_SEGMENTS tracks or routes."
+
+    /** The trimmed `<time>` text of a point, or null when it is blank, longer
+     * than [TextLimits.MAX_ID_CHARS] or not an ISO date-time. */
+    fun cleanTime(raw: String?): String? {
+        val t = raw?.trim() ?: return null
+        if (t.isEmpty() || t.length > TextLimits.MAX_ID_CHARS) return null
+        val ok = runCatching { Instant.parse(t) }.isSuccess ||
+            runCatching { OffsetDateTime.parse(t) }.isSuccess ||
+            runCatching { LocalDateTime.parse(t) }.isSuccess
+        return if (ok) t else null
+    }
+
     fun parse(xml: String): List<Segment> {
         if (hasDoctype(xml)) throw RejectedException("This GPX file has a DOCTYPE. The app does not open such files.")
         val out = ArrayList<Segment>()
@@ -81,7 +101,11 @@ object Gpx {
 
         fun flush() {
             curKind?.let { k ->
-                if (pts.isNotEmpty()) out.add(Segment(curName.ifBlank { k.name.lowercase().replaceFirstChar { c -> c.uppercase() } }, k, pts.toList()))
+                if (pts.isNotEmpty()) {
+                    // Stop early: a crafted file can hold very many small segments.
+                    if (out.size >= MAX_SEGMENTS) throw RejectedException(TOO_MANY_SEGMENTS_MESSAGE)
+                    out.add(Segment(curName.ifBlank { k.name.lowercase().replaceFirstChar { c -> c.uppercase() } }, k, pts.toList()))
+                }
             }
             curName = ""; curKind = null; pts = ArrayList()
         }
@@ -111,7 +135,7 @@ object Gpx {
                             curName = TextLimits.cap(text.toString().trim(), TextLimits.MAX_GPX_NAME_CHARS)
                         }
                         "ele" -> if (inPt) pendingEle = text.toString().trim().toDoubleOrNull()?.takeIf { it.isFinite() }
-                        "time" -> if (inPt) pendingTime = text.toString().trim().ifBlank { null }
+                        "time" -> if (inPt) pendingTime = cleanTime(text.toString())
                         "trkpt", "rtept" -> {
                             val lat = pendingLat
                             val lon = pendingLon

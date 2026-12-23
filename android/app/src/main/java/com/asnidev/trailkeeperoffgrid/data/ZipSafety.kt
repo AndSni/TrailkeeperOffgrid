@@ -94,6 +94,21 @@ object ZipSafety {
         }
     }
 
+    /** True when [name] can be one path segment: not empty, not "." or "..",
+     * and without '/', '\\', NUL or another control char. Primary keys become
+     * folder and file names, so "x/../<otherId>" must not pass. */
+    fun isSafePathSegment(name: String?): Boolean =
+        !name.isNullOrEmpty() && name != "." && name != ".." &&
+            name.none { it == '/' || it == '\\' || Character.isISOControl(it) }
+
+    /** The file [name] directly inside [root], or null when [name] is blank,
+     * is not one safe path segment, or resolves to an other folder. */
+    fun directChild(root: File, name: String): File? = runCatching {
+        if (name.isBlank() || !isSafePathSegment(name) || File(name).name != name) return@runCatching null
+        val base = root.canonicalFile
+        File(base, name).takeIf { it.canonicalFile.parentFile == base }
+    }.getOrNull()
+
     /** Returns the canonical file for [relPath] under [root], or null when
      * it resolves to [root] itself or outside of it (zip-slip). */
     fun safeChild(root: File, relPath: String): File? {
